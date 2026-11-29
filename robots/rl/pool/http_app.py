@@ -45,6 +45,7 @@ class OpenRequest(BaseModel):
 class ExecuteRequest(BaseModel):
     name: str
     arguments: dict[str, Any] = {}
+    finalize: bool = False
 
 
 def _encode_image_response(result: dict[str, Any], accept: str) -> Any:
@@ -127,8 +128,21 @@ def create_app(manager: SimPoolManager) -> FastAPI:
 
     @app.post("/sessions/{session_id}/execute")
     async def execute(session_id: str, req: ExecuteRequest, request: Request):
+        if req.finalize and (
+            manager.environment != "robouniverse"
+            or req.name != "finish"
+            or req.arguments
+        ):
+            raise HTTPException(
+                status_code=422, detail="Invalid evaluator finish request"
+            )
         try:
-            result = await manager.execute(session_id, req.name, req.arguments)
+            if req.finalize:
+                result = await manager.execute(
+                    session_id, req.name, req.arguments, finalize=True
+                )
+            else:
+                result = await manager.execute(session_id, req.name, req.arguments)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except SimPoolCapacityError as exc:

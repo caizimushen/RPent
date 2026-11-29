@@ -34,6 +34,7 @@ from robots.rl.units import (
     argument_hint,
     default_image_size,
     publish_tool_schema,
+    strict_tool,
     validate_relations,
 )
 from rpent.dashboard.events import DashboardEventSink, NullDashboardEventSink
@@ -150,6 +151,10 @@ def _compact_action_result(
         "error",
         "state_stale",
         "env_steps",
+        "env_steps_consumed",
+        "largest_residual",
+        "ik_position_error_m",
+        "ik_rotation_error_rad",
         "position_error_m",
         "rotation_error_rad",
         "opening_error",
@@ -204,7 +209,14 @@ class ActionBatch:
         for index, item in enumerate(actions):
             tk.raise_if_cancelled()
             if tk._primitives.ended:
-                reason = "terminated" if tk.solved() else "truncated"
+                if tk.environment == "robouniverse":
+                    reason = (
+                        "infrastructure_error"
+                        if tk.infrastructure_error is not None
+                        else ("truncated" if tk.truncated else "terminated")
+                    )
+                else:
+                    reason = "terminated" if tk.solved() else "truncated"
                 break
             command = item.model_dump(exclude_none=True)
             name = command.pop("action")
@@ -224,6 +236,8 @@ class ActionBatch:
             except Exception as exc:
                 logger.exception("Native action %s failed", name)
                 tk.action_error = {"action": name, "message": str(exc)}
+                if tk.environment == "robouniverse":
+                    tk._primitives.infrastructure_error = tk.action_error
                 tk._primitives._save_artifact(
                     "infrastructure_error.json", tk.action_error, None
                 )
@@ -292,6 +306,34 @@ class ActionBatch:
         return ToolResult(data=data, images=obs_images)
 
 
+class JointPositionsAction(BaseModel):
+    """A single command in a RoboUniverse case's native joint order and units."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: Literal["set_joint_positions"]
+    positions: Annotated[list[float], Field(min_length=9, max_length=16)]
+
+
+class JointActionBatch(ActionBatch):
+    @tool
+    def execute_actions(
+        self,
+        actions: Annotated[list[JointPositionsAction], Field(min_length=1)],
+        observe: str = "none",
+    ) -> ToolResult:
+        """Apply 1..K joint targets in order. Supply every joint in the initial state's order, units and bounds. Read the measured final_state. A partial, error or terminal result stops the batch. Use observe for post-batch external, wrist or all views."""
+        assert self.toolkit is not None
+        primitives = self.toolkit._primitives
+        try:
+            for action in actions:
+                primitives.validate_joint_positions(action.positions)
+        except ValueError as exc:
+            return ToolResult(
+                data={"status": "error", "error": str(exc), "executed_count": 0}
+            )
+        return self._execute_actions(actions, observe=observe)
+
+
 class PositionMoveAction(BaseModel):
     """Translate the TCP with a fixed wrist orientation."""
 
@@ -356,17 +398,50 @@ class MobileBatch(ActionBatch):
 
 
 def system_prompt(variables: Mapping[str, object] | None = None) -> str:
-    """Render the SFT robot system prompt in centimetres."""
+    """Render the SFT robot system prompt in its published action units."""
     variables = variables or {}
     environment = str(variables.get("environment", "libero"))
     prompts = Path(__file__).parent / "prompts"
-    names = ("general.md", f"{environment}_general.md", "episode.md")
-    sections = [(prompts / name).read_text().strip() for name in names]
+    reasoning_guidance = "Reason briefly about the next decision using observations, not hypothetical completed actions."
+    cartesian = bool(variables.get("robouniverse_cartesian"))
+    if environment == "robouniverse":
+        contract = (prompts / "robouniverse_general.md").read_text()
+        if cartesian:
+            controls = (
+                "Use move_to with absolute TCP xyz in the general frame and absolute "
+                "fixed-axis XYZ orientation_rpy in radians. Positions use metres. "
+                "Z is up. Use set_gripper with opening 0 closed to 1 open. "
+                "On a two-arm task name left or right to select the arm."
+            )
+        else:
+            ticks = variables.get("joint_target_ticks", 1)
+            timing = (
+                "Each item advances one native control tick."
+                if ticks == 1
+                else f"Each item holds its target for up to {ticks} native ticks. "
+                "If tracking stops short, inspect the reported joint residual before moving again."
+            )
+            controls = (
+                "Use set_joint_positions with every joint in the listed order. "
+                "Follow joint_units (rad or m) and the action limits in the initial state. "
+                f"{timing}"
+            )
+        if variables.get("confirm_finish"):
+            controls += (
+                " Your first finish returns a fresh overview. Inspect it and either "
+                "continue moving or call finish again to submit the observed state."
+            )
+        sections = [contract.replace("{motion_contract}", controls).strip()]
+    else:
+        names = ("general.md", f"{environment}_general.md", "episode.md")
+        sections = [(prompts / name).read_text().strip() for name in names]
+        reasoning_guidance += (
+            " Do not write out lengthy manual rotation-matrix derivations or repeated geometric algebra in a single turn; "
+            "instead issue a safe, small corrective action and refine from the measured observation."
+        )
     if not variables.get("reasoning", True):
         sections[-1] = sections[-1].replace(
-            "Reason briefly about the next decision using observations, not hypothetical completed actions. "
-            "Do not write out lengthy manual rotation-matrix derivations or repeated geometric algebra in a single turn; "
-            "instead issue a safe, small corrective action and refine from the measured observation.",
+            reasoning_guidance,
             "Call the next tool directly without reasoning or explanatory text.",
         )
     limit = variables.get("max_actions_per_call", 3)
@@ -374,13 +449,25 @@ def system_prompt(variables: Mapping[str, object] | None = None) -> str:
         f"Batch limit: execute_actions accepts 1 to {limit} ordered physical items per call. "
         "The coordinates block is provided at episode start and whenever frame_version changes.",
     ]
-    if variables.get("include_jaw_mm", False):
+    if environment == "robouniverse":
+        action_lines.extend(
+            (
+                "Set observe to none (the default), all, or a listed camera.",
+                "Read each measured outcome and final_state. A partial result, error, "
+                "or terminal verdict stops the remaining items.",
+                "If older images are removed from the conversation, request a fresh view.",
+            )
+        )
+    elif variables.get("include_jaw_mm", False):
         action_lines.append(
             "jaw_mm reports the measured physical inner clearance between the two gripper pads in millimetres; "
             "compare it with object size_xyz_cm to help judge whether an object is held."
         )
     sections.append(" ".join(action_lines))
-    return CENTIMETERS.description("\n\n".join(sections), strip_examples=False)
+    prompt = "\n\n".join(sections)
+    if environment == "robouniverse" and not cartesian:
+        return prompt
+    return CENTIMETERS.description(prompt, strip_examples=False)
 
 
 def user_prompt(variables: Mapping[str, object] | None = None) -> str:
@@ -394,6 +481,9 @@ def render_prompts(
     reasoning: bool = True,
     max_actions_per_call: int = 3,
     include_jaw_mm: bool = False,
+    robouniverse_cartesian: bool = False,
+    joint_target_ticks: int = 1,
+    confirm_finish: bool = False,
 ) -> tuple[str, str]:
     """Return ``(system_prompt, user_message)`` for an RL episode."""
     variables = {
@@ -401,6 +491,9 @@ def render_prompts(
         "reasoning": reasoning,
         "max_actions_per_call": max_actions_per_call,
         "include_jaw_mm": include_jaw_mm,
+        "robouniverse_cartesian": robouniverse_cartesian,
+        "joint_target_ticks": joint_target_ticks,
+        "confirm_finish": confirm_finish,
     }
     return system_prompt(variables), user_prompt(variables)
 
@@ -420,10 +513,11 @@ def episode_tools(
     max_actions: int = 3,
     perception: RecordedPerception | None = None,
 ) -> list[Tool]:
-    """Build the centimetre-normalized tool declarations for ``environment``."""
+    """Build the model-facing tool declarations for ``environment``."""
     spec = get_env_spec(environment)
     owner = RecordedPerception if perception is None else perception
-    profile = getattr(primitive_owner(environment), "tool_profile", None)
+    primitives_cls = primitive_owner(environment)
+    profile = getattr(primitives_cls, "tool_profile", None)
     if profile is not None:
         batch, camera_groups = profile(toolkit, perception)
     else:
@@ -441,8 +535,14 @@ def episode_tools(
         (owner.view_env, owner.segment, owner.back_project), camera_groups, strict=True
     )
     declarations = [(decl, cameras) for decl, cameras in perception_tools if cameras]
+    publisher = publish_tool_schema
+    if environment == "robouniverse":
+        robouniverse_owner = primitives_cls if perception is None else perception
+        declarations.append((robouniverse_owner.finish, ()))
+        if getattr(perception, "kinematics", None) is None:
+            publisher = strict_tool
     return [
-        publish_tool_schema(decl, cameras=cameras)
+        publisher(decl, cameras=cameras)
         for decl, cameras in (*declarations, (batch, camera_groups[0]))
     ]
 
@@ -506,6 +606,8 @@ class RLToolkit(Toolkit):
         self._images_sent = 0
         self._images_lock = threading.Lock()
         self.action_error: dict[str, Any] | None = None
+        if environment == "robouniverse":
+            runtime_kwargs = {**runtime_kwargs, "image_size": resolved_image_size}
         self._primitives: RecordedPerception = primitive_owner(environment)(
             state=state,
             check_cancelled=self.raise_if_cancelled,
@@ -546,15 +648,30 @@ class RLToolkit(Toolkit):
                 self._primitives._refresh_coordinates()  # type: ignore[attr-defined]
         return getattr(getattr(self._primitives, "coordinates", None), "version", 0)
 
+    @property
+    def robouniverse_cartesian(self) -> bool:
+        """Return whether this RoboUniverse case has an operator calibration."""
+        return (
+            self.environment == "robouniverse"
+            and self._primitives.kinematics is not None
+        )
+
     def _model_feedback(self, result: ToolResult) -> ToolResult:
-        result.data = CENTIMETERS.payload(result.data)
-        result.data.pop("position_unit", None)
+        native_joints = (
+            self.environment == "robouniverse" and not self.robouniverse_cartesian
+        )
+        if not native_joints:
+            result.data = CENTIMETERS.payload(result.data)
+            result.data.pop("position_unit", None)
         current_version = self.frame_version()
         if self._last_sent_frame_version != current_version:
-            result.data["coordinates"] = CENTIMETERS.payload(
-                self._primitives.coordinates.description()
-            )
-            result.data["position_unit"] = "cm"
+            if native_joints:
+                result.data["coordinates"] = self._primitives.coordinate_description()
+            else:
+                result.data["coordinates"] = CENTIMETERS.payload(
+                    self._primitives.coordinates.description()
+                )
+                result.data["position_unit"] = "cm"
             self._last_sent_frame_version = current_version
         return result
 
@@ -718,6 +835,10 @@ class RLToolkit(Toolkit):
             self._recorded_env_steps = self._primitives.env_steps
         return ToolResult(data=data)
 
+    def finalize_robouniverse(self) -> ToolResult:
+        """Grade the current native state when the evaluator ends a RoboUniverse episode."""
+        return self._primitives.finish_now()
+
     def solved(self) -> bool:
         return self._primitives.native_success()
 
@@ -751,11 +872,21 @@ class RLToolkit(Toolkit):
                 self._state.save(
                     "episode.mp4", self._primitives.frames, step=None, fps=20
                 )
+            contract: dict[str, Any] = {
+                "position_unit": "cm",
+                "coordinate_contract": "episode_coordinates_v2",
+            }
+            if self.environment == "robouniverse":
+                if not self.robouniverse_cartesian:
+                    contract = {"coordinate_contract": "joint_position_target"}
+                contract.update(
+                    joint_target_ticks=self._primitives.joint_target_ticks,
+                    confirm_finish=self._primitives.confirm_finish,
+                )
             self._state.save(
                 "rollout.json",
                 {
-                    "position_unit": "cm",
-                    "coordinate_contract": "episode_coordinates_v2",
+                    **contract,
                     "episode_contract_version": EPISODE_CONTRACT_VERSION,
                     "reasoning": self.reasoning,
                     "image_size": self.image_size,

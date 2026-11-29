@@ -1,0 +1,427 @@
+# Copyright 2026 The RPent Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Exercise the RPent episode/tool contract for RoboUniverse."""
+
+import json
+
+import numpy as np
+import pytest
+
+from robots.rl.server import _WorkerSessionHost
+
+
+class FakeRoboUniverse:
+    def __init__(self, *, robot="franka", verdict="failure", fail_verifier=False):
+        self.robot = robot
+        self.joints = 9 if robot == "franka" else 16
+        self.q = np.zeros(self.joints)
+        self.observation_step = 0
+        self.verdict = verdict
+        self.fail_verifier = fail_verifier
+        self.grades = 0
+        self.closed = False
+
+    def get_task_language(self):
+        return "Move the object to the bin."
+
+    def get_env_meta(self):
+        return {
+            "case": "fixture",
+            "robot": self.robot,
+            "seed": 0,
+            "joint_names": [f"joint{i}" for i in range(self.joints)],
+            "joint_units": ["rad"] * (self.joints - 2) + ["m", "m"],
+            "action_lower": [-1.0] * self.joints,
+            "action_upper": [1.0] * self.joints,
+        }
+
+    def get_obs(self):
+        return {
+            "rgb": {
+                "external": np.zeros((24, 32, 3), dtype=np.uint8),
+                "wrist": np.full((24, 32, 3), 127, dtype=np.uint8),
+            },
+            "joint_position": self.q.copy(),
+            "step": self.observation_step,
+        }
+
+    def step_joints(self, target):
+        self.q = np.asarray(target, dtype=np.float64)
+        self.observation_step += 1
+        return self.get_obs()
+
+    def finish(self):
+        self.grades += 1
+        if self.fail_verifier:
+            raise RuntimeError("missing verifier evidence")
+        return {"verdict": self.verdict}
+
+    def close(self):
+        self.closed = True
+
+
+def _host(env, *, budget=20, **task_options):
+    host = _WorkerSessionHost("robouniverse", None, 120.0, None, None, None)
+    host._build_env = lambda *args, **kwargs: env
+    opened = host.open(
+        {
+            "task": {"case": "fixture", "seed": 0, **task_options},
+            "max_episode_steps": budget,
+            "image_size": 16,
+        }
+    )
+    return host, opened
+
+
+def _call(host, name, **arguments):
+    return host.execute({"name": name, "arguments": arguments})
+
+
+def _action(joints, value=0.0):
+    return {"action": "set_joint_positions", "positions": [value] * joints}
+
+
+@pytest.mark.parametrize("robot,joints", [("franka", 9), ("agilex", 16)])
+def test_pool_offers_public_views_and_exact_joint_actions(robot, joints):
+    env = FakeRoboUniverse(robot=robot)
+    host, opened = _host(env)
+    try:
+        tools = {tool["function"]["name"]: tool["function"] for tool in opened["tools"]}
+        assert set(tools) == {"view_env", "execute_actions", "finish"}
+        assert "set_joint_positions" in opened["system_prompt"]
+        assert "back_project" not in opened["system_prompt"]
+        assert not opened["done"]
+        assert opened["init_state_id"] == 0
+        initial = json.loads(opened["initial_observation"])
+        assert initial["coordinates"] == {"control_space": "joint_position_target"}
+        assert "position_unit" not in initial
+        assert opened["image_cameras"] == ["external", "wrist"]
+        assert len(opened["images"]) == 2
+        assert host._toolkit._primitives.latest_snapshot.cameras["external"].shape == (
+            24,
+            32,
+        )
+        assert initial["images"][0]["size"] == [12, 16]
+        assert all(image.startswith(b"\x89PNG") for image in opened["images"])
+        schema = tools["execute_actions"]["parameters"]
+        positions = schema["$defs"]["JointPositionsAction"]["properties"]["positions"]
+        assert positions["minItems"] == positions["maxItems"] == joints
+        assert schema["properties"]["observe"]["enum"] == [
+            "none",
+            "all",
+            "external",
+            "wrist",
+        ]
+        assert "finalize" not in tools["finish"]["parameters"]["properties"]
+
+        images = _call(host, "view_env", camera="all")
+        assert [entry["camera"] for entry in json.loads(images["text"])["images"]] == [
+            "external",
+            "wrist",
+        ]
+        assert len(images["images"]) == 2
+        assert json.loads(images["text"])["images"][0]["size"] == [12, 16]
+        assert len(_call(host, "view_env", camera="wrist")["images"]) == 1
+        assert env.observation_step == 0
+
+        invalid = _call(
+            host, "execute_actions", actions=[_action(joints, 0.1), _action(joints - 1)]
+        )
+        assert not invalid["done"]
+        assert env.observation_step == 0
+        assert env.grades == 0
+
+        applied = _call(
+            host, "execute_actions", actions=[_action(joints, 0.1)], observe="all"
+        )
+        assert len(applied["images"]) == 2
+        assert not applied["done"]
+        feedback = json.loads(applied["text"])
+        assert "coordinates" not in feedback and "position_unit" not in feedback
+        assert feedback["observation"]["camera"] == "all"
+        assert feedback["results"][0]["env_steps_consumed"] == 1
+        state = feedback["final_state"]
+        assert state["joint_position"] == [0.1] * joints
+        assert state["joint_units"][-2:] == ["m", "m"]
+        assert env.grades == 0
+    finally:
+        host.close()
+    assert env.closed
+
+
+@pytest.mark.parametrize("verdict", ["success", "failure", "inconclusive"])
+def test_finish_grades_once_without_stepping_or_marking_a_timeout(verdict):
+    env = FakeRoboUniverse(verdict=verdict)
+    host, _ = _host(env)
+    try:
+        for _ in range(2):
+            result = _call(host, "finish")
+            assert result["done"]
+            assert result["success"] is (verdict == "success")
+            assert not result["truncated"]
+            assert json.loads(result["text"])["verdict"] == verdict
+        assert env.grades == 1
+        assert env.observation_step == 0
+        _call(host, "execute_actions", actions=[_action(9, 0.1)])
+        assert env.observation_step == 0
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("verdict", ["success", "failure"])
+def test_step_budget_grades_once_and_stops_batch(verdict):
+    env = FakeRoboUniverse(verdict=verdict)
+    host, _ = _host(env, budget=1)
+    try:
+        result = _call(
+            host, "execute_actions", actions=[_action(9, 0.1), _action(9, 0.2)]
+        )
+        assert result["done"]
+        assert result["success"] is (verdict == "success")
+        assert result["truncated"] is (verdict != "success")
+        assert json.loads(result["text"])["executed_count"] == 1
+        assert env.observation_step == 1
+        _call(host, "finish")
+        assert env.grades == 1
+    finally:
+        host.close()
+
+
+def test_verifier_failure_is_infrastructure_error():
+    env = FakeRoboUniverse(fail_verifier=True)
+    host, _ = _host(env)
+    try:
+        result = _call(host, "finish")
+        assert result["done"]
+        assert result["infrastructure_error"] is not None
+        assert not result["success"]
+        _call(host, "finish")
+        assert env.grades == 1
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_cartesian_move_reports_measured_error_and_consumed_steps(
+    monkeypatch, tmp_path, blocked
+):
+    from robots.rl.geometry import Coordinates
+    from robots.rl.robouniverse.kinematics import RoboUniverseKinematics
+
+    class Calibration:
+        arms = ("left", "right")
+        frame = Coordinates(np.zeros(3), np.eye(3))
+
+        def pose(self, q, arm):
+            return np.array([0.3 if q[0] else 0.21, 0.0, 0.05]), np.zeros(3)
+
+        def opening(self, q, arm):
+            return 1.0
+
+        def move(self, q, arm, xyz_m, rpy_rad):
+            assert arm == "right"
+            np.testing.assert_allclose(xyz_m, [0.3, 0.0, 0.05])
+            target = q.copy()
+            target[0] = 0.1
+            return target
+
+    def make_calibration(path, meta):
+        assert path.name == "fixture.json"
+        assert meta["robot"] == "agilex"
+        return Calibration()
+
+    monkeypatch.setattr(
+        RoboUniverseKinematics, "from_config", staticmethod(make_calibration)
+    )
+    monkeypatch.setenv("ROBOUNIVERSE_KINEMATICS_DIR", str(tmp_path))
+    (tmp_path / "fixture.json").touch()
+
+    class NativeAgileX(FakeRoboUniverse):
+        def step_joints(self, target):
+            return super().step_joints(self.q if blocked else target)
+
+    env = NativeAgileX(robot="agilex")
+    host, opened = _host(env, budget=40)
+    try:
+        assert "move_to" in opened["system_prompt"]
+        initial = json.loads(opened["initial_observation"])
+        assert initial["coordinates"]["units"]["position"] == "centimetres"
+        assert initial["state"]["arms"]["right"]["pose"]["xyz"] == [21.0, 0.0, 5.0]
+        command = {"action": "move_to", "arm": "right", "xyz": [30.0, 0.0, 5.0]}
+        move = _call(host, "execute_actions", actions=[command, command])
+        result = json.loads(move["text"])
+        first = result["results"][0]
+        assert first["rotation_error_rad"] == 0.0
+        if blocked:
+            assert result["executed_count"] == 1
+            assert first["status"] == "partial"
+            assert first["position_error_cm"] == pytest.approx(9.0)
+            assert first["env_steps_consumed"] == env.observation_step == 25
+        else:
+            assert result["executed_count"] == 2
+            assert first["status"] == "reached"
+            assert first["position_error_cm"] == 0.0
+            assert first["env_steps_consumed"] == env.observation_step == 1
+            assert result["results"][1]["env_steps_consumed"] == 0
+    finally:
+        host.close()
+
+
+def test_invalid_native_observation_fences_off_later_actions_and_scoring():
+    class BrokenView(FakeRoboUniverse):
+        def step_joints(self, target):
+            obs = super().step_joints(target)
+            obs["rgb"]["wrist"] = np.empty((0, 32, 3), dtype=np.uint8)
+            return obs
+
+    env = BrokenView(verdict="success")
+    host, _ = _host(env)
+    try:
+        failed = _call(host, "execute_actions", actions=[_action(9, 0.1)])
+        assert failed["done"] and failed["infrastructure_error"] is not None
+        _call(host, "execute_actions", actions=[_action(9, 0.2)])
+        assert env.observation_step == 1
+        finished = _call(host, "finish")
+        assert finished["done"] and not finished["success"]
+        assert env.grades == 0
+    finally:
+        host.close()
+
+
+def test_healthy_robo_pool_worker_finalizes_before_recycling():
+    import asyncio
+    from types import SimpleNamespace
+
+    from robots.rl.server import SimPoolManager, _WorkerHandle
+
+    async def scenario():
+        pool = SimPoolManager(
+            environment="robouniverse",
+            gpus=[],
+            num_workers=1,
+            sim_python="python",
+            sam3_endpoint=None,
+            max_episodes_per_worker=1,
+        )
+        worker = _WorkerHandle(0, None, SimpleNamespace(poll=lambda: None), None, None)
+        events = []
+
+        async def request(data):
+            events.append(data["op"])
+
+        async def replace(handle):
+            assert handle is worker
+            events.append("replace")
+
+        worker.rpc = request
+        pool._replace_worker = replace
+        pool._sessions["case"] = worker
+        try:
+            assert (await pool.close_session("case"))["recycled"]
+            await asyncio.sleep(0)
+            assert events == ["close", "replace"]
+        finally:
+            await pool.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_hard_worker_cleanup_removes_only_owned_scratch(tmp_path):
+    from types import SimpleNamespace
+
+    from robots.rl.server import _WorkerHandle
+
+    scratch = tmp_path / "worker-0"
+    scratch.mkdir()
+    (scratch / "evidence").write_text("private")
+    keep = tmp_path / "worker-1"
+    keep.mkdir()
+    done = SimpleNamespace(poll=lambda: 1)
+    worker = _WorkerHandle(0, None, done, None, None, scratch_dir=scratch)
+    worker.kill()
+    assert not scratch.exists()
+    assert keep.is_dir()
+
+
+def test_cartesian_gripper_holds_other_joints_at_the_native_limit(monkeypatch):
+    from robots.rl.envs.robouniverse import RoboUniverseRLPrimitives
+    from robots.rl.geometry import Coordinates
+
+    class Calibration:
+        arms = ("arm",)
+        frame = Coordinates(np.zeros(3), np.eye(3))
+
+        def pose(self, q, arm):
+            return np.zeros(3), np.zeros(3)
+
+        def opening(self, q, arm):
+            return float(q[-2])
+
+        def gripper(self, q, arm, opening):
+            target = q.copy()
+            target[-2] = opening
+            return target
+
+    monkeypatch.setattr(
+        RoboUniverseRLPrimitives,
+        "_load_calibration",
+        staticmethod(lambda meta: Calibration()),
+    )
+    env = FakeRoboUniverse()
+    env.q[-1] = 1.0000001
+    host, _ = _host(env)
+    try:
+        gripped = _call(
+            host, "execute_actions", actions=[{"action": "set_gripper", "opening": 0.5}]
+        )
+        assert gripped["infrastructure_error"] is None
+        action = json.loads(gripped["text"])["results"][0]
+        assert action["opening_error"] == 0.0
+        assert action["env_steps_consumed"] == env.observation_step == 1
+        assert env.q[-1] == 1.0
+    finally:
+        host.close()
+
+
+def test_native_session_closes_even_if_artifact_finalization_fails():
+    env = FakeRoboUniverse()
+    host, _ = _host(env)
+
+    def close_artifacts():
+        raise OSError("artifact write failure")
+
+    host._toolkit.close = close_artifacts
+    with pytest.raises(OSError, match="artifact write failure"):
+        host.close()
+    assert env.closed
+
+
+def test_evaluator_can_grade_once_independently_of_finish_confirmation():
+    env = FakeRoboUniverse(verdict="success")
+    host, _ = _host(env, confirm_finish=True)
+    try:
+        invalid = _call(host, "finish", finalize=True)
+        assert not invalid["done"] and env.grades == 0
+        first = _call(host, "finish")
+        assert not first["done"] and len(first["images"]) == 1
+        assert json.loads(first["text"])["status"] == "confirmation_required"
+        for _ in range(2):
+            forced = host.execute({"name": "finish", "arguments": {}, "finalize": True})
+            assert forced["done"] and forced["success"] and not forced["truncated"]
+            fields = json.loads(forced["text"])
+            assert fields["verdict"] == "success" and fields["env_steps"] == 0
+            assert env.grades == 1
+    finally:
+        host.close()

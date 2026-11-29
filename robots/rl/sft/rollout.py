@@ -108,6 +108,34 @@ def _normalize_tool_calls_for_turn(
     return wire_calls, parsed_calls
 
 
+async def _robouniverse_verdict(
+    sim_client: SimPoolClient, sim_url: str, sid: str
+) -> tuple[str, int, bool]:
+    """Read the native verdict, grading the current state if it is still active."""
+    try:
+        receipt, _ = await sim_client.execute(sim_url, sid, "finish", {}, finalize=True)
+        if error := receipt.get("infrastructure_error"):
+            raise ValueError(f"Verifier reported an infrastructure error: {error}")
+        terminal = json.loads(receipt["text"])
+        verdict = terminal["verdict"]
+        steps = terminal["env_steps"]
+        truncated = receipt["truncated"]
+        if (
+            receipt.get("done") is not True
+            or verdict not in {"success", "failure", "inconclusive"}
+            or receipt.get("success") is not (verdict == "success")
+            or type(steps) is not int
+            or steps < 0
+            or not isinstance(truncated, bool)
+        ):
+            raise ValueError("Expected a valid RoboUniverse terminal verdict")
+        return verdict, steps, truncated
+    except (SimPoolClientError, ValueError, TypeError, KeyError) as exc:
+        raise InfraEpisodeError(
+            f"RoboUniverse final verification failed: {exc}", kind="verify"
+        ) from exc
+
+
 async def run_episode(
     *,
     model_url: str,
@@ -224,6 +252,11 @@ async def run_episode(
         error_msg: str | None = None
         turns = 0
         recovery_turns: dict[str, int] = {}
+        is_robouniverse = conv.environment == "robouniverse"
+        confirm_finish = is_robouniverse and task.get("confirm_finish") is True
+        no_tool_corrections = 0
+        native_verdict: str | None = None
+        native_steps: int | None = None
         usage_totals = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -401,6 +434,12 @@ async def run_episode(
                     error_msg = f"Abnormal finish_reason={finish!r}"
                     break
                 if not parsed_calls:
+                    if confirm_finish and not no_tool_corrections and turns < max_turns:
+                        conv.append_retry_feedback(
+                            "Call one of the available tools for your next decision."
+                        )
+                        no_tool_corrections = 1
+                        continue
                     reason = "planner_completed"
                     break
 
@@ -440,6 +479,13 @@ async def run_episode(
                 success = bool(executed["success"])
                 truncated = bool(executed["truncated"])
                 done = bool(executed["done"])
+                if is_robouniverse and done:
+                    reason = (
+                        "model_finish"
+                        if parsed_calls[0]["name"] == "finish"
+                        else "environment_step_limit"
+                    )
+                    break
             else:
                 if not done and turns >= max_turns:
                     reason = "request_limit"
@@ -449,6 +495,11 @@ async def run_episode(
                     reason = "environment_step_limit"
                 elif done:
                     reason = "terminated"
+            if is_robouniverse:
+                native_verdict, native_steps, truncated = await _robouniverse_verdict(
+                    sim_client, sim_url, sid
+                )
+                success = native_verdict == "success"
         finally:
             try:
                 await sim_client.close_session(sim_url, sid)
@@ -464,6 +515,11 @@ async def run_episode(
             kind="env_setup",
         )
 
+    # SFT uses the termination reason to filter incomplete planner responses.
+    termination_reason = reason
+    if success and not (is_robouniverse and error_kind is not None):
+        termination_reason = "success"
+
     chains = conv.export_chains()
     outcome = {
         "episode_key": episode_key,
@@ -476,13 +532,20 @@ async def run_episode(
         "truncated": truncated,
         "turns": turns,
         "num_chains": len(chains),
-        "termination_reason": "success" if success else reason,
+        "termination_reason": termination_reason,
         "error_kind": error_kind,
         "error": error_msg,
         "compaction_count": len(conv.compaction_events),
         "num_images": len(conv.all_images_by_id()),
         "elapsed_s": round(time.perf_counter() - started, 2),
     }
+    if native_verdict is not None:
+        outcome.update(
+            native_verdict=native_verdict,
+            env_steps=native_steps,
+            no_tool_corrections=no_tool_corrections,
+            planner_stop_reason=reason,
+        )
 
     if recover_incomplete_decisions:
         outcome["recovery_turns"] = recovery_turns

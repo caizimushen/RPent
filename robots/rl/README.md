@@ -1,6 +1,6 @@
 # RPent Unified RL Simulator Layer (`robots/rl`)
 
-`robots/rl` provides a compact, uniform tool-calling interface (Harness v2), warm HTTP simulator pools, and standalone rollout/evaluation harness across all supported manipulation simulators (`libero`, `robotwin`, `robocasa`, `robodojo`, `metaworld`, `maniskill`, and `robolab`).
+`robots/rl` provides a compact, uniform tool-calling interface (Harness v2), warm HTTP simulator pools, and standalone rollout/evaluation harness across all supported manipulation simulators (`libero`, `robotwin`, `robocasa`, `robodojo`, `metaworld`, `maniskill`, `robolab`, and `robouniverse`).
 
 ## Architecture
 
@@ -46,10 +46,10 @@ robots/rl/server.py  (thin CLI + re-export facade over robots/rl/pool/)
    - Setting `record_artifacts=True` preserves full frame capture and MP4/rollout artifacts for evaluation.
 4. **Zero-Base64 binary transport**:
    When a client sends `Accept: application/vnd.rpent.execute+octet-stream`, both `POST /sessions/open` and `POST /sessions/{sid}/execute` stream a length-prefixed binary frame (`[u32 meta_len][utf8 JSON meta][u32 num_images][u32 img_len][raw PNG bytes]...`), with Base64 JSON fallback when not requested. `EpisodeConversation` stores lightweight `rpent-image://<fid>` placeholders plus raw PNG `bytes` references without eager Base64 encoding or deep copies across turns.
-5. **Harness v2 protocol across all 6 simulators (`libero`, `robocasa`, `robotwin`, `robodojo`, `robolab`, `metaworld`)**:
+5. **Harness v2 protocol**:
    - **Compact feedback (F1)**: `coordinates` and `position_unit` are emitted only on `initial_observation` and whenever `frame_version` changes (e.g., RoboCasa `move_base`/`move_lift`); `execute_actions` returns compact per-item outcomes and a single top-level `final_state` with uniform rounding (`xyz` 4dp m → 2dp cm, `orientation_rpy` 3dp rad, `opening` 3dp).
    - **Per-environment default display resolution (F2)**: When `image_size=None` (default), `libero` / `robocasa` / `metaworld` display `512×512` (preserving native `1024×1024` RGB-D for SAM3/depth), `robolab` displays `768×432` (preserving native `1280×720`), and `robotwin` (`320×240`) / `robodojo` (`640×480`) remain native.
-   - **Optional physical `jaw_mm` (F3)**: `--include-jaw-mm` / `OpenRequest.include_jaw_mm` exposes measured inner-pad clearance in millimetres across all 6 simulators (`state["jaw_mm"]` for single-arm, `state[arm]["jaw_mm"]` for dual-arm; unaffected by centimetre scaling).
+   - **Optional physical `jaw_mm` (F3)**: `--include-jaw-mm` / `OpenRequest.include_jaw_mm` exposes measured inner-pad clearance in millimetres for environments with physical gripper calibration (`state["jaw_mm"]` for single-arm, `state[arm]["jaw_mm"]` for dual-arm; unaffected by centimetre scaling).
    - **Dynamic batch compaction (F4)**: `--context-management dynamic` triggers at the token high-water mark to strip older intermediate images (`[image omitted]`) and older assistant `reasoning_content` in one batch while preserving `messages[0]` (including step=0 opening images) and full action/tool text, falling back to `base` sliding window only if still over budget.
    - **Step-0 opening images & `execute_actions(..., observe=...)` (F5)**: `POST /sessions/open` streams `step=0` all-camera PNGs via binary framing through both `SimPoolManager` and `SimPoolRouter`; `execute_actions` accepts optional `observe` (`"none"`, `"all"`, or a declared camera name) to capture post-batch RGB in one turn while keeping `view_env` for motion-free inspection.
 
@@ -100,6 +100,38 @@ When running large-model (e.g., 27B) multi-node collocated async GRPO (6 RL node
 3. **Native Graphics Libraries (Never Mix CUDA Forward-Compat)**: Keep simulator `LD_LIBRARY_PATH` on native host libraries (`/usr/lib/x86_64-linux-gnu:/usr/local/cuda/lib64`). Prepending `/usr/local/cuda/compat` (required for PyTorch/SGLang on `535.x` drivers) breaks Vulkan/EGL inside simulator processes.
 
 ### Simulator-Specific Setup Notes
+
+#### RoboUniverse
+
+Install [the simulator dependencies](../../requirements/rl-robouniverse.txt)
+in the Isaac Sim interpreter. Set `ROBOUNIVERSE_RLINF_ROOT` to an RLinf checkout
+with the RoboUniverse materializer, `ROBOUNIVERSE_SIM_PYTHON` to the simulator
+interpreter, and `ROBOUNIVERSE_DATA_ROOT` to the published catalog and case
+archives. Set `RPENT_ROBOUNIVERSE_ASSET_CACHE` to reuse downloaded assets.
+
+```bash
+python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
+  --port 28568
+```
+
+Open a case with `"task":{"environment":"robouniverse","case":"000350_drawer_slide","seed":0}`.
+The opening observation supplies the external and wrist RGB images and
+the measured joint positions. The case's joint names, units, and limits
+define the native target vector. Set `ROBOUNIVERSE_KINEMATICS_DIR` to load
+operator-supplied Cartesian calibration for matching cases.
+
+In joint mode, `task.joint_target_ticks` defaults to `1`. Set it to `4` to
+hold each target for up to four control ticks and stop early when every
+measured joint reaches its tolerance of 0.05 rad or 0.002 m. A partial
+result reports the largest normalized joint error and stops the batch.
+
+Set `task.confirm_finish=true` to have the first model-issued `finish`
+return an overview. The model can continue operating or call `finish`
+again for official verification. Reaching the physics step limit grades
+the final state immediately. The rollout client can request final
+verification through the execute endpoint with
+`{"name":"finish","arguments":{},"finalize":true}`. Later finalization
+requests return the cached verdict.
 
 #### MetaWorld
 

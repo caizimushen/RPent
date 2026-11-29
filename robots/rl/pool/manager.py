@@ -594,15 +594,20 @@ class SimPoolManager:
         raise AssertionError("unreachable")
 
     async def execute(
-        self, sid: str, name: str, arguments: dict[str, Any]
+        self, sid: str, name: str, arguments: dict[str, Any], *, finalize: bool = False
     ) -> dict[str, Any]:
         worker = self._sessions.get(sid)
         if worker is None:
             raise KeyError(f"Unknown session {sid}")
+        payload: dict[str, Any] = {
+            "op": "execute",
+            "name": name,
+            "arguments": arguments,
+        }
+        if finalize:
+            payload["finalize"] = True
         try:
-            return await worker.rpc(
-                {"op": "execute", "name": name, "arguments": arguments}
-            )
+            return await worker.rpc(payload)
         except Exception as exc:
             if is_oom_or_crash_error(exc, worker):
                 self._sessions.pop(sid, None)

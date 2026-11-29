@@ -1417,13 +1417,17 @@ def test_no_finish_tool_and_ironclad_completion_prompt_across_all_envs():
 
     for env_name in ENV_SPECS:
         sys_prompt, _ = render_prompts(env_name, include_jaw_mm=True)
-        assert "A final reply ends an unfinished task." not in sys_prompt
-        assert "NEVER stop calling tools" in sys_prompt
-        assert "has NOT yet met the native success criteria" in sys_prompt
         tool_names = {
             t["function"]["name"]
             for t in openai_tool_schemas(episode_tools(None, env_name))
         }
+        if env_name == "robouniverse":
+            assert tool_names == {"view_env", "execute_actions", "finish"}
+            assert "Call finish" in sys_prompt
+            continue
+        assert "A final reply ends an unfinished task." not in sys_prompt
+        assert "NEVER stop calling tools" in sys_prompt
+        assert "has NOT yet met the native success criteria" in sys_prompt
         assert "finish" not in tool_names
         assert {"view_env", "segment", "back_project", "execute_actions"} <= tool_names
 
@@ -1627,6 +1631,13 @@ def test_prompt_optimizations_and_deduplication_across_all_envs():
         sys_prompt, _ = render_prompts(env_name, reasoning=True, include_jaw_mm=True)
         # P0: no stale 500-step hardcoding anywhere
         assert "500 native steps" not in sys_prompt
+        if env_name == "robouniverse":
+            # Joint targets follow the case's declared radian/metre units.
+            assert "set_joint_positions" in sys_prompt
+            assert "joint_units" in sys_prompt
+            sys_no_reason, _ = render_prompts(env_name, reasoning=False)
+            assert "Call the next tool directly" in sys_no_reason
+            continue
         # P0: anti-truncation constraint against lengthy rotation-matrix derivations
         assert "lengthy manual rotation-matrix derivations" in sys_prompt
         # P1: single-copy compaction & no duplicated Action interface boilerplate

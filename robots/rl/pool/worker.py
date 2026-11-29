@@ -26,6 +26,7 @@ import struct
 import sys
 import tempfile
 import traceback
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -227,6 +228,11 @@ class _WorkerSessionHost:
             "sam3_client": self._get_sam3(),
             "max_episode_steps": max_episode_steps,
         }
+        if self.environment == "robouniverse":
+            runtime_kwargs.update(
+                joint_target_ticks=task.get("joint_target_ticks", 1),
+                confirm_finish=task.get("confirm_finish", False),
+            )
         toolkit = RLToolkit(
             runtime_kwargs=runtime_kwargs,
             environment=self.environment,
@@ -243,11 +249,19 @@ class _WorkerSessionHost:
         )
         effective_jaw_mm = include_jaw_mm and has_gripper
         toolkit.include_jaw_mm = effective_jaw_mm
+        prompt_kwargs: dict[str, Any] = {}
+        if self.environment == "robouniverse":
+            prompt_kwargs.update(
+                robouniverse_cartesian=toolkit.robouniverse_cartesian,
+                joint_target_ticks=runtime_kwargs["joint_target_ticks"],
+                confirm_finish=runtime_kwargs["confirm_finish"],
+            )
         sys_prompt, usr_msg = render_prompts(
             self.environment,
             reasoning=reasoning,
             max_actions_per_call=max_actions,
             include_jaw_mm=effective_jaw_mm,
+            **prompt_kwargs,
         )
         init_obs = toolkit.initial_observation()
         init_state_id = self._backend.extract_init_state_id(task, env)
@@ -270,7 +284,18 @@ class _WorkerSessionHost:
     def execute(self, req: dict[str, Any]) -> dict[str, Any]:
         if self._toolkit is None:
             raise RuntimeError("No active session in worker")
-        result = self._toolkit.execute_tool(req["name"], req["arguments"])
+        if req.get("finalize"):
+            if (
+                self.environment != "robouniverse"
+                or req["name"] != "finish"
+                or req["arguments"]
+            ):
+                raise ValueError(
+                    "Evaluator finalization requires RoboUniverse finish with no arguments"
+                )
+            result = self._toolkit.finalize_robouniverse()
+        else:
+            result = self._toolkit.execute_tool(req["name"], req["arguments"])
         return {
             "text": result.to_text(),
             "images": [bytes(img) for img in result.images],
@@ -281,36 +306,36 @@ class _WorkerSessionHost:
             "sam3_service_errors": list(self._toolkit.sam3_service_errors),
         }
 
-    def close(self) -> dict[str, Any]:
+    def _close_env(self) -> None:
+        env, self._env = self._env, None
         try:
-            if self._toolkit is not None:
-                self._toolkit.close()
-        finally:
-            self._toolkit = None
-            self._backend.close_episode(self)
-        if self._env is not None:
-            try:
-                close_fn = getattr(self._env, "close", None)
-                if callable(close_fn):
-                    close_fn()
-            except Exception as exc:
-                logger.warning(
-                    "Ignoring env.close() error during worker cleanup: %r", exc
-                )
-            finally:
-                self._env = None
-        if self._daemon is not None:
-            try:
-                self._daemon.stop()
-            finally:
+            close_fn = getattr(env, "close", None)
+            if callable(close_fn):
+                close_fn()
+        except Exception as exc:
+            logger.warning("Ignoring env.close() error during worker cleanup: %r", exc)
+
+    def close(self) -> dict[str, Any]:
+        """Finalize artifacts and release all session-owned resources."""
+        with ExitStack() as resources:
+            daemon_log, self._daemon_log_path = self._daemon_log_path, None
+            if daemon_log is not None:
+
+                def remove_daemon_log() -> None:
+                    try:
+                        daemon_log.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+                resources.callback(remove_daemon_log)
+            if self._daemon is not None:
+                resources.callback(self._daemon.stop)
                 self._daemon = None
-        daemon_log = self._daemon_log_path
-        if daemon_log is not None:
-            self._daemon_log_path = None
-            try:
-                Path(daemon_log).unlink(missing_ok=True)
-            except OSError:
-                pass
+            resources.callback(self._close_env)
+            resources.callback(self._backend.close_episode, self)
+            toolkit, self._toolkit = self._toolkit, None
+            if toolkit is not None:
+                toolkit.close()
         gc.collect()
         try:
             import torch

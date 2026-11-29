@@ -135,13 +135,18 @@ class SimPoolClient:
         session_id: str,
         name: str,
         arguments: dict[str, Any],
+        *,
+        finalize: bool = False,
     ) -> tuple[dict[str, Any], list[bytes]]:
-        """Execute a single tool call over zero-Base64 binary HTTP."""
+        """Execute a tool call or request evaluator finalization over binary HTTP."""
         url = f"{endpoint.rstrip('/')}/sessions/{session_id}/execute"
+        payload: dict[str, Any] = {"name": name, "arguments": arguments}
+        if finalize:
+            payload["finalize"] = True
         try:
             resp = await self._client.post(
                 url,
-                json={"name": name, "arguments": arguments},
+                json=payload,
                 headers={"Accept": BINARY_EXECUTE_MEDIA_TYPE},
             )
             if resp.status_code >= 400:

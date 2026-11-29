@@ -73,7 +73,7 @@ class WorkerBackend:
 
 
 # ---------------------------------------------------------------------------
-# Built-in WorkerBackends for the 7 supported simulators
+# Built-in WorkerBackends
 # ---------------------------------------------------------------------------
 
 
@@ -362,6 +362,55 @@ class RoboLabBackend(WorkerBackend):
         return init_state_id
 
 
+class RoboUniverseBackend(WorkerBackend):
+    """Open official RoboUniverse episodes in an isolated simulator interpreter."""
+
+    needs_scratch_dir: bool = True
+
+    def __init__(self) -> None:
+        self._scratch_dir: Path | None = None
+
+    def start(self, host: Any, *, scratch_dir: Path | None = None) -> None:
+        del host
+        self._scratch_dir = scratch_dir
+
+    def open_episode(
+        self,
+        host: Any,
+        task: dict[str, Any],
+        max_episode_steps: int,
+        *,
+        record_artifacts: bool = False,
+        output_dir: str | None = None,
+    ) -> Any:
+        from robots.rl.robouniverse.runtime import RoboUniverseSession
+
+        data_root = host.assets_path or os.environ.get("ROBOUNIVERSE_DATA_ROOT")
+        rlinf_root = os.environ.get("ROBOUNIVERSE_RLINF_ROOT")
+        sim_python = os.environ.get("ROBOUNIVERSE_SIM_PYTHON")
+        if not data_root or not rlinf_root or not sim_python:
+            raise ValueError(
+                "RoboUniverse needs --assets-path or ROBOUNIVERSE_DATA_ROOT, "
+                "ROBOUNIVERSE_RLINF_ROOT, and ROBOUNIVERSE_SIM_PYTHON"
+            )
+        return RoboUniverseSession(
+            task,
+            max_episode_steps,
+            data_root=data_root,
+            rlinf_root=rlinf_root,
+            sim_python=sim_python,
+            gpu=host.gpu,
+            output_dir=Path(output_dir) / "native"
+            if record_artifacts and output_dir
+            else None,
+            scratch_parent=self._scratch_dir,
+        )
+
+    def extract_init_state_id(self, task: dict[str, Any], env: Any) -> int:
+        del task
+        return env.get_env_meta()["seed"]
+
+
 def _check_robolab_eula() -> None:
     from robots.robolab.access import require_isaac_eula
 
@@ -427,7 +476,7 @@ def primitive_owner(environment: str) -> type[Any]:
     return get_env_spec(environment).load_primitives_cls()
 
 
-# Register all 7 built-in simulators in canonical order.
+# Register built-in simulators in canonical order.
 for _spec in (
     EnvSpec(
         name="libero",
@@ -515,6 +564,18 @@ for _spec in (
         primitives_module="robots.rl.envs.maniskill",
         primitives_cls_name="ManiSkillRLPrimitives",
         backend_cls=ManiSkillBackend,
+    ),
+    EnvSpec(
+        name="robouniverse",
+        cameras=("external", "wrist"),
+        default_image_size=640,
+        resize_policy="non_native",
+        action_kind="dynamic",
+        gpu_mode="cuda",
+        default_vram_policy_gb=(0.0, 0.0),
+        primitives_module="robots.rl.envs.robouniverse",
+        primitives_cls_name="RoboUniverseRLPrimitives",
+        backend_cls=RoboUniverseBackend,
     ),
 ):
     register_env(_spec)
