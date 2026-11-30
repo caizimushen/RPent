@@ -183,7 +183,8 @@ class _WorkerSessionHost:
         )
         daemon.start()
         try:
-            endpoint = wait_for_endpoint(daemon, timeout_s=300.0)
+            timeout_s = float(os.getenv("RPENT_BENCHMARK_STARTUP_TIMEOUT_S", "300"))
+            endpoint = wait_for_endpoint(daemon, timeout_s=timeout_s)
             rpc = make_rpc_client(endpoint)
             wait_for_ready(rpc, timeout_s=60.0)
             self._daemon = daemon

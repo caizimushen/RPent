@@ -68,6 +68,43 @@ def _policy_action(action: Any) -> dict:
     )
 
 
+def _bind_sorting_demo(scene, eval_seed: int) -> None:
+    """Keep the native imitation demonstration synchronized with robot actions."""
+    scene.eval_seed = eval_seed
+    native_apply = scene.apply_target
+
+    def apply_target(control, env_idx=0):
+        manager = scene.robot_manager.control_manager
+        native_push = manager.push
+
+        def push_with_demo(indices, sequences):
+            for index, sequence in zip(indices, sequences, strict=True):
+                pending = scene.support_arm_action[index]
+                count = min(len(pending), len(sequence))
+                for substep, target in zip(
+                    sequence[:count], pending[:count], strict=True
+                ):
+                    substep.update(target)
+                del pending[:count]
+            native_push(indices, sequences)
+
+        manager.push = push_with_demo
+        try:
+            native_apply(control, env_idx)
+        finally:
+            manager.push = native_push
+        scene.query_support_arm_traj(env_idx=env_idx)
+        scene.check_support_arm_stable(env_idx=env_idx)
+
+    def reject_unstable_demo(env_idx):
+        raise RuntimeError(
+            f"RoboDojo sorting demonstration was unstable in slot {env_idx}"
+        )
+
+    scene.apply_target = apply_target
+    scene.mark_env_unstable = reject_unstable_demo
+
+
 class RoboDojoAgentEnv:
     """Own RLinf's single-scene runtime directly on the RPC server main thread."""
 
@@ -104,6 +141,8 @@ class RoboDojoAgentEnv:
             seed_manager = self.env.seed_manager
             seed_manager.config["seed"] = meta.get("seed", 0)
             seed_manager.init_eval()
+            if meta.get("task") == "imitate_sorting_sequence":
+                _bind_sorting_demo(self.env, seed_manager.eval_seed)
             self.venv.reset(env_seeds=[meta["layout"]])
             self.env.step_lim = self._max_episode_steps
         except BaseException:
