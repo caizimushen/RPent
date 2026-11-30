@@ -29,7 +29,6 @@ from robots.rl.envs import get_env_spec, primitive_owner
 from robots.rl.geometry import NATIVE_SIZE
 from robots.rl.perception import RecordedPerception
 from robots.rl.units import (
-    CAMERAS,
     CENTIMETERS,
     EPISODE_CONTRACT_VERSION,
     argument_hint,
@@ -164,6 +163,9 @@ def _compact_action_result(
         val = full.get(key)
         if val is not None:
             item[key] = val
+    if "grasp_status" in full:
+        item["grasp_status"] = full["grasp_status"]
+        item["opening"] = full["opening"]
     return item
 
 

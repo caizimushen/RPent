@@ -875,6 +875,13 @@ class EpisodeConversation:
         if self.record_history:
             self.full_messages.append(msg)
 
+    def append_retry_feedback(self, feedback: str) -> None:
+        """Append the retry prompt to the live and recorded episode histories."""
+        message = retry_message(feedback)
+        self.messages.append(message)
+        if self.record_history:
+            self.full_messages.append(message)
+
     def validate_or_retry(
         self, calls: Sequence[dict[str, Any]]
     ) -> tuple[str | None, str | None, dict[str, Any] | None, bool]:
@@ -890,9 +897,6 @@ class EpisodeConversation:
             return None, None, args, False
         self.output_retries += 1
         if self.output_retries <= self.max_output_retries:
-            msg = retry_message(err_msg or "")
-            self.messages.append(msg)
-            if self.record_history:
-                self.full_messages.append(msg)
+            self.append_retry_feedback(err_msg or "")
             return err_kind, err_msg, None, True
         return err_kind, err_msg, None, False

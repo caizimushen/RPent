@@ -36,12 +36,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections.abc import Sequence
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import time
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -115,6 +115,7 @@ async def run_episode(
     sim_url: str,
     task: dict[str, Any],
     max_turns: int = 50,
+    recover_incomplete_decisions: bool = False,
     max_tokens: int = 16384,
     context_window: int = 65536,
     max_episode_steps: int = 10000,
@@ -148,6 +149,9 @@ async def run_episode(
     Returns ``(outcome_dict, final_model_url)`` and updates ``active_url_holder[0]``
     upon any mid-episode failover so callers always release the active endpoint
     slot cleanly, even on exceptions.
+
+    When ``recover_incomplete_decisions`` is enabled, one truncated reply and one
+    unfinished final reply can be retried within ``max_turns``.
     """
     started = time.perf_counter()
     resolved_provider = detect_provider(
@@ -217,6 +221,7 @@ async def run_episode(
         error_kind: str | None = None
         error_msg: str | None = None
         turns = 0
+        recovery_turns: dict[str, int] = {}
         usage_totals = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -351,6 +356,35 @@ async def run_episode(
                 clean_content, clean_reasoning = split_inline_thinking(
                     msg.get("content"), msg.get("reasoning_content")
                 )
+                recovery = None
+                if finish == "length":
+                    recovery = "response_truncated"
+                elif finish == "stop" and not parsed_calls:
+                    recovery = "planner_completed"
+                if (
+                    recover_incomplete_decisions
+                    and recovery is not None
+                    and recovery not in recovery_turns
+                    and turns < max_turns
+                    and not msg.get("refusal")
+                ):
+                    recovery_turns[recovery] = turns
+                    if recovery == "response_truncated":
+                        feedback = (
+                            "Your response reached the output limit. The robot stayed in place. "
+                            "Use the latest observation and choose one short tool call."
+                        )
+                    else:
+                        conv.append_assistant(content=clean_content)
+                        feedback = (
+                            "The native task is still unfinished. Check the last observed result "
+                            "and choose one feasible next tool action. If recovery is infeasible, "
+                            "you may end the episode."
+                        )
+                    conv.append_retry_feedback(feedback)
+                    last_turn_tokens = None
+                    continue
+
                 conv.append_assistant(
                     content=clean_content,
                     reasoning_content=clean_reasoning,
@@ -448,10 +482,14 @@ async def run_episode(
         "elapsed_s": round(time.perf_counter() - started, 2),
     }
 
+    if recover_incomplete_decisions:
+        outcome["recovery_turns"] = recovery_turns
+
     if output_dir is not None:
         if save_trajectory:
             rollout_config = {
                 "max_turns": max_turns,
+                "recover_incomplete_decisions": recover_incomplete_decisions,
                 "max_tokens": max_tokens,
                 "context_window": context_window,
                 "max_episode_steps": max_episode_steps,
@@ -568,6 +606,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pass-offset", type=int, default=0)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--max-turns", type=int, default=50)
+    parser.add_argument(
+        "--recover-incomplete-decisions",
+        action="store_true",
+        help="Retry one truncated reply and one premature final reply within the turn budget.",
+    )
     parser.add_argument("--max-tokens", type=int, default=16384)
     parser.add_argument(
         "--context-window",
@@ -768,6 +811,7 @@ def main() -> None:
                             sim_url=args.sim_url,
                             task=item["task"],
                             max_turns=args.max_turns,
+                            recover_incomplete_decisions=args.recover_incomplete_decisions,
                             max_tokens=args.max_tokens,
                             context_window=args.context_window,
                             max_episode_steps=args.max_episode_steps,
