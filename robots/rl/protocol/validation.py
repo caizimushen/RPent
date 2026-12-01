@@ -28,6 +28,7 @@ _ENV_ACTION_KIND: dict[str, str] = {
     "robotwin": "dual_arm",
     "robodojo": "dual_arm",
     "maniskill": "dynamic",
+    "robouniverse": "dynamic",
 }
 
 

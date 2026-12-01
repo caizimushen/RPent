@@ -62,6 +62,7 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         assert len(state["joint_position"]) == joint_count
         assert state["env_steps"] == 0
         assert opened["init_state_id"] == 0
+        assert opened["finalize_on_exit"] is True
         views = execute("view_env", camera="all")
         assert len(views["images"]) == 2
         for data in views["images"]:
@@ -97,7 +98,7 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
             f"{case}: {action['action']} advanced to step {final['env_steps']}",
             flush=True,
         )
-        finish = execute("finish")
+        finish = host.execute({"name": "finish", "arguments": {}, "finalize": True})
         assert finish["done"] and finish["infrastructure_error"] is None
         result = json.loads(finish["text"])
         assert result["verdict"] in {"success", "failure", "inconclusive"}

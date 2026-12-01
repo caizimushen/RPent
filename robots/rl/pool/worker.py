@@ -227,12 +227,8 @@ class _WorkerSessionHost:
             "env": env,
             "sam3_client": self._get_sam3(),
             "max_episode_steps": max_episode_steps,
+            **self._backend.toolkit_options(task),
         }
-        if self.environment == "robouniverse":
-            runtime_kwargs.update(
-                joint_target_ticks=task.get("joint_target_ticks", 1),
-                confirm_finish=task.get("confirm_finish", False),
-            )
         toolkit = RLToolkit(
             runtime_kwargs=runtime_kwargs,
             environment=self.environment,
@@ -244,28 +240,23 @@ class _WorkerSessionHost:
             include_jaw_mm=include_jaw_mm,
         )
         self._toolkit = toolkit
+        primitives = toolkit._primitives
         has_gripper = bool(
-            getattr(toolkit._primitives, "tool_capabilities", {}).get("gripper", True)
+            getattr(primitives, "tool_capabilities", {}).get("gripper", True)
         )
         effective_jaw_mm = include_jaw_mm and has_gripper
         toolkit.include_jaw_mm = effective_jaw_mm
-        prompt_kwargs: dict[str, Any] = {}
-        if self.environment == "robouniverse":
-            prompt_kwargs.update(
-                robouniverse_cartesian=toolkit.robouniverse_cartesian,
-                joint_target_ticks=runtime_kwargs["joint_target_ticks"],
-                confirm_finish=runtime_kwargs["confirm_finish"],
-            )
         sys_prompt, usr_msg = render_prompts(
             self.environment,
             reasoning=reasoning,
             max_actions_per_call=max_actions,
             include_jaw_mm=effective_jaw_mm,
-            **prompt_kwargs,
+            native_joint_actions=primitives.native_joint_actions,
+            **primitives.episode_options(),
         )
         init_obs = toolkit.initial_observation()
         init_state_id = self._backend.extract_init_state_id(task, env)
-        return {
+        result = {
             "environment": self.environment,
             "system_prompt": sys_prompt,
             "user_message": usr_msg,
@@ -280,20 +271,23 @@ class _WorkerSessionHost:
             "success": bool(toolkit.solved()),
             "truncated": bool(toolkit.truncated),
         }
+        if self._spec.finalize_on_exit:
+            result["finalize_on_exit"] = True
+        return result
 
     def execute(self, req: dict[str, Any]) -> dict[str, Any]:
         if self._toolkit is None:
             raise RuntimeError("No active session in worker")
         if req.get("finalize"):
             if (
-                self.environment != "robouniverse"
+                not self._spec.finalize_on_exit
                 or req["name"] != "finish"
                 or req["arguments"]
             ):
                 raise ValueError(
-                    "Evaluator finalization requires RoboUniverse finish with no arguments"
+                    "Evaluator finalization requires a supported session and finish with no arguments"
                 )
-            result = self._toolkit.finalize_robouniverse()
+            result = self._toolkit.finalize_episode()
         else:
             result = self._toolkit.execute_tool(req["name"], req["arguments"])
         return {

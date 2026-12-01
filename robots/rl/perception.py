@@ -81,7 +81,16 @@ class RecordedPerception:
     cameras: tuple[str, ...]
     display_size: int | None = None
     defer_unrecorded_capture = False
+    native_joint_actions = False
     coordinates: geometry.Coordinates
+
+    def coordinate_description(self) -> dict[str, Any]:
+        """Describe the coordinate frame exposed in model feedback."""
+        return self.coordinates.description()
+
+    def episode_options(self) -> dict[str, Any]:
+        """Return control options to include in prompts and rollout metadata."""
+        return {}
 
     def _init_perception(
         self,

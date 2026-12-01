@@ -57,6 +57,10 @@ class WorkerBackend:
     ) -> Any:
         raise NotImplementedError
 
+    def toolkit_options(self, task: dict[str, Any]) -> dict[str, Any]:
+        """Return environment-specific toolkit options from the task request."""
+        return {}
+
     def close_episode(self, host: Any) -> None:
         """Release per-episode runtime state (called before generic env/daemon cleanup)."""
 
@@ -406,6 +410,12 @@ class RoboUniverseBackend(WorkerBackend):
             scratch_parent=self._scratch_dir,
         )
 
+    def toolkit_options(self, task: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "joint_target_ticks": task.get("joint_target_ticks", 1),
+            "confirm_finish": task.get("confirm_finish", False),
+        }
+
     def extract_init_state_id(self, task: dict[str, Any], env: Any) -> int:
         del task
         return env.get_env_meta()["seed"]
@@ -439,6 +449,8 @@ class EnvSpec:
     refresh_coords_before_action: bool = False
     merge_action_result_fields: bool = True
     pre_serve_check: Callable[[], None] | None = None
+    finalize_on_exit: bool = False
+    custom_system_prompt: bool = False
 
     def load_primitives_cls(self) -> type[Any]:
         module = importlib.import_module(self.primitives_module)
@@ -569,13 +581,15 @@ for _spec in (
         name="robouniverse",
         cameras=("external", "wrist"),
         default_image_size=640,
-        resize_policy="non_native",
+        resize_policy="always",
         action_kind="dynamic",
         gpu_mode="cuda",
-        default_vram_policy_gb=(0.0, 0.0),
+        default_vram_policy_gb=(10.0, 8.0),
         primitives_module="robots.rl.envs.robouniverse",
         primitives_cls_name="RoboUniverseRLPrimitives",
         backend_cls=RoboUniverseBackend,
+        finalize_on_exit=True,
+        custom_system_prompt=True,
     ),
 ):
     register_env(_spec)

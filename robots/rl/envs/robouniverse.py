@@ -17,17 +17,19 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
 from scipy.spatial.transform import Rotation
 
 from robots.rl.envs import CAMERAS
 from robots.rl.perception import RecordedPerception
-from robots.rl.toolkit import ActionBatch, DualArmBatch, JointActionBatch
+from robots.rl.toolkit import ActionBatch, DualArmBatch
+from robots.rl.units import CENTIMETERS
 from rpent.session import EnvState, StepRecord
 from rpent.tools import ToolResult, tool
 from rpent.utils.logging import get_logger
@@ -43,10 +45,92 @@ _VERDICTS = {"success", "failure", "inconclusive"}
 _EMPTY_WORLD = np.empty((0, 0, 3), dtype=np.float32)
 
 
+class JointPositionsAction(BaseModel):
+    """A single command in a RoboUniverse case's native joint order and units."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    action: Literal["set_joint_positions"]
+    positions: Annotated[list[float], Field(min_length=9, max_length=16)]
+
+
+class JointActionBatch(ActionBatch):
+    @tool
+    def execute_actions(
+        self,
+        actions: Annotated[list[JointPositionsAction], Field(min_length=1)],
+        observe: str = "none",
+    ) -> ToolResult:
+        """Apply 1..K joint targets in order. Supply every joint in the initial state's order, units and bounds. Read the measured final_state. A partial, error or terminal result stops the batch. Use observe for post-batch external, wrist or all views."""
+        assert self.toolkit is not None
+        primitives = self.toolkit._primitives
+        try:
+            for action in actions:
+                primitives.validate_joint_positions(action.positions)
+        except ValueError as exc:
+            return ToolResult(
+                data={"status": "error", "error": str(exc), "executed_count": 0}
+            )
+        return self._execute_actions(actions, observe=observe)
+
+
 class RoboUniverseRLPrimitives(RecordedPerception):
     """Bridge one official RoboUniverse episode to RPent tools."""
 
     cameras = CAMERAS["robouniverse"]
+    native_joint_actions = True
+
+    @staticmethod
+    def render_system_prompt(variables: Mapping[str, object]) -> str:
+        """Describe the active control space and the episode verifier."""
+        contract = (
+            Path(__file__).parent.parent / "prompts" / "robouniverse_general.md"
+        ).read_text()
+        native_joints = variables.get("native_joint_actions", True)
+        if native_joints:
+            ticks = variables.get("joint_target_ticks", 1)
+            timing = (
+                "Each item advances one native control tick."
+                if ticks == 1
+                else f"Each item holds its target for up to {ticks} native ticks. "
+                "If tracking stops short, inspect the reported joint residual before moving again."
+            )
+            controls = (
+                "Use set_joint_positions with every joint in the listed order. "
+                "Follow joint_units (rad or m) and the action limits in the initial state. "
+                f"{timing}"
+            )
+        else:
+            controls = (
+                "Use move_to with absolute TCP xyz in the general frame and absolute "
+                "fixed-axis XYZ orientation_rpy in radians. Positions use metres. "
+                "Z is up. Use set_gripper with opening 0 closed to 1 open. "
+                "On a two-arm task name left or right to select the arm."
+            )
+        if variables.get("confirm_finish"):
+            controls += (
+                " Your first finish returns a fresh overview. Inspect it and either "
+                "continue moving or call finish again to submit the observed state."
+            )
+        prompt = contract.replace("{motion_contract}", controls).strip()
+        if not variables.get("reasoning", True):
+            prompt = prompt.replace(
+                "Reason briefly about the next decision using observations, not hypothetical completed actions.",
+                "Call the next tool directly without reasoning or explanatory text.",
+            )
+        limit = variables.get("max_actions_per_call", 3)
+        prompt += (
+            f"\n\nBatch limit: execute_actions accepts 1 to {limit} ordered physical items per call. "
+            "The coordinates block is provided at episode start and whenever frame_version changes. "
+            "Set observe to none (the default), all, or a listed camera. "
+            "Read each measured outcome and final_state. A partial result, error, "
+            "or terminal verdict stops the remaining items. "
+            "If older images are removed from the conversation, request a fresh view."
+        )
+        return (
+            prompt
+            if native_joints
+            else CENTIMETERS.description(prompt, strip_examples=False)
+        )
 
     @classmethod
     def tool_profile(
@@ -136,6 +220,7 @@ class RoboUniverseRLPrimitives(RecordedPerception):
                 [tolerances[unit] for unit in self._joint_units]
             )
         self.kinematics = self._load_calibration(meta)
+        self.native_joint_actions = self.kinematics is None
         if self.kinematics is not None:
             self.coordinates = self.kinematics.frame
         self._obs = env.get_obs()
@@ -189,6 +274,12 @@ class RoboUniverseRLPrimitives(RecordedPerception):
         if self.kinematics is not None:
             return self.coordinates.description()
         return self._coordinates_metadata()
+
+    def episode_options(self) -> dict[str, Any]:
+        return {
+            "joint_target_ticks": self.joint_target_ticks,
+            "confirm_finish": self.confirm_finish,
+        }
 
     def _accept_observation(self, obs: dict[str, Any], *, expected_step: int) -> None:
         q = np.asarray(obs["joint_position"], dtype=np.float64)

@@ -16,12 +16,25 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 
 import httpx
 import pytest
 
 from robots.rl.protocol.wire import BINARY_EXECUTE_MEDIA_TYPE, pack_execute_response
 from robots.rl.rollout import run_episode
+
+
+def test_standalone_validation_uses_the_active_action_schema():
+    script = (
+        "import sys\n"
+        "from robots.rl.protocol.validation import argument_hint\n"
+        "assert 'robots.rl.envs.registry' not in sys.modules\n"
+        "hint = argument_hint('execute_actions', 'robouniverse')\n"
+        "assert 'declared actions' in hint and 'move_to' not in hint\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 @pytest.mark.parametrize(
@@ -59,6 +72,7 @@ def test_native_grade_after_stop(
     events = []
     requests = []
     reply_iter = iter(replies)
+    enable_recovery = confirm and replies == ["text", "text"]
 
     def handler(request):
         body = json.loads(request.content)
@@ -96,6 +110,7 @@ def test_native_grade_after_stop(
                 json={
                     "session_id": "x",
                     "environment": "robouniverse",
+                    "finalize_on_exit": True,
                     "init_state_id": 0,
                     "done": False,
                     "success": False,
@@ -154,6 +169,7 @@ def test_native_grade_after_stop(
                     "confirm_finish": confirm,
                 },
                 thinking=False,
+                recover_incomplete_decisions=enable_recovery,
                 max_turns=len(replies) + (stop == "planner_completed"),
                 max_episode_steps=600,
                 output_dir=tmp_path,
@@ -173,6 +189,8 @@ def test_native_grade_after_stop(
     assert outcome["termination_reason"] == termination
     assert outcome["turns"] == len(replies)
     assert outcome["no_tool_corrections"] == corrections
+    if enable_recovery:
+        assert outcome["recovery_turns"] == {"planner_completed": 1}
 
     trajectory = json.loads((tmp_path / "trajectory.json").read_text())
     assert trajectory["outcome"] == outcome

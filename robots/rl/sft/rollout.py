@@ -108,7 +108,7 @@ def _normalize_tool_calls_for_turn(
     return wire_calls, parsed_calls
 
 
-async def _robouniverse_verdict(
+async def _collect_native_verdict(
     sim_client: SimPoolClient, sim_url: str, sid: str
 ) -> tuple[str, int, bool]:
     """Read the native verdict, grading the current state if it is still active."""
@@ -128,11 +128,11 @@ async def _robouniverse_verdict(
             or steps < 0
             or not isinstance(truncated, bool)
         ):
-            raise ValueError("Expected a valid RoboUniverse terminal verdict")
+            raise ValueError("Expected a valid native terminal verdict")
         return verdict, steps, truncated
     except (SimPoolClientError, ValueError, TypeError, KeyError) as exc:
         raise InfraEpisodeError(
-            f"RoboUniverse final verification failed: {exc}", kind="verify"
+            f"Final verification failed: {exc}", kind="verify"
         ) from exc
 
 
@@ -252,8 +252,8 @@ async def run_episode(
         error_msg: str | None = None
         turns = 0
         recovery_turns: dict[str, int] = {}
-        is_robouniverse = conv.environment == "robouniverse"
-        confirm_finish = is_robouniverse and task.get("confirm_finish") is True
+        finalize_on_exit = opened.get("finalize_on_exit") is True
+        confirm_finish = finalize_on_exit and task.get("confirm_finish") is True
         no_tool_corrections = 0
         native_verdict: str | None = None
         native_steps: int | None = None
@@ -394,10 +394,17 @@ async def run_episode(
                 recovery = None
                 if finish == "length":
                     recovery = "response_truncated"
-                elif finish == "stop" and not parsed_calls:
+                elif not parsed_calls and (
+                    finish == "stop"
+                    or (
+                        confirm_finish
+                        and finish in {None, "tool_calls", "function_call"}
+                    )
+                ):
                     recovery = "planner_completed"
+                recover_for_finish = confirm_finish and recovery == "planner_completed"
                 if (
-                    recover_incomplete_decisions
+                    (recover_incomplete_decisions or recover_for_finish)
                     and recovery is not None
                     and recovery not in recovery_turns
                     and turns < max_turns
@@ -410,12 +417,21 @@ async def run_episode(
                             "Use the latest observation and choose one short tool call."
                         )
                     else:
-                        conv.append_assistant(content=clean_content)
-                        feedback = (
-                            "The native task is still unfinished. Check the last observed result "
-                            "and choose one feasible next tool action. If recovery is infeasible, "
-                            "you may end the episode."
+                        conv.append_assistant(
+                            content=clean_content,
+                            reasoning_content=clean_reasoning
+                            if recover_for_finish
+                            else None,
                         )
+                        if recover_for_finish:
+                            no_tool_corrections += 1
+                            feedback = "Call one of the available tools for your next decision."
+                        else:
+                            feedback = (
+                                "The native task is still unfinished. Check the last observed result "
+                                "and choose one feasible next tool action. If recovery is infeasible, "
+                                "you may end the episode."
+                            )
                     conv.append_retry_feedback(feedback)
                     last_turn_tokens = None
                     continue
@@ -434,12 +450,6 @@ async def run_episode(
                     error_msg = f"Abnormal finish_reason={finish!r}"
                     break
                 if not parsed_calls:
-                    if confirm_finish and not no_tool_corrections and turns < max_turns:
-                        conv.append_retry_feedback(
-                            "Call one of the available tools for your next decision."
-                        )
-                        no_tool_corrections = 1
-                        continue
                     reason = "planner_completed"
                     break
 
@@ -479,7 +489,7 @@ async def run_episode(
                 success = bool(executed["success"])
                 truncated = bool(executed["truncated"])
                 done = bool(executed["done"])
-                if is_robouniverse and done:
+                if finalize_on_exit and done:
                     reason = (
                         "model_finish"
                         if parsed_calls[0]["name"] == "finish"
@@ -495,8 +505,8 @@ async def run_episode(
                     reason = "environment_step_limit"
                 elif done:
                     reason = "terminated"
-            if is_robouniverse:
-                native_verdict, native_steps, truncated = await _robouniverse_verdict(
+            if finalize_on_exit:
+                native_verdict, native_steps, truncated = await _collect_native_verdict(
                     sim_client, sim_url, sid
                 )
                 success = native_verdict == "success"
@@ -517,7 +527,7 @@ async def run_episode(
 
     # SFT uses the termination reason to filter incomplete planner responses.
     termination_reason = reason
-    if success and not (is_robouniverse and error_kind is not None):
+    if success and not (finalize_on_exit and error_kind is not None):
         termination_reason = "success"
 
     chains = conv.export_chains()

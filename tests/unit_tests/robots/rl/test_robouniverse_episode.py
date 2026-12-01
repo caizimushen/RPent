@@ -19,7 +19,13 @@ import json
 import numpy as np
 import pytest
 
+from robots.rl.envs.registry import get_env_spec
 from robots.rl.server import _WorkerSessionHost
+
+
+def test_robouniverse_enables_vram_admission():
+    minimum, opening_estimate = get_env_spec("robouniverse").default_vram_policy_gb
+    assert minimum >= opening_estimate > 0
 
 
 class FakeRoboUniverse:
@@ -99,6 +105,7 @@ def test_pool_offers_public_views_and_exact_joint_actions(robot, joints):
     host, opened = _host(env)
     try:
         tools = {tool["function"]["name"]: tool["function"] for tool in opened["tools"]}
+        assert opened["finalize_on_exit"] is True
         assert set(tools) == {"view_env", "execute_actions", "finish"}
         assert "set_joint_positions" in opened["system_prompt"]
         assert "back_project" not in opened["system_prompt"]

@@ -103,11 +103,22 @@ When running large-model (e.g., 27B) multi-node collocated async GRPO (6 RL node
 
 #### RoboUniverse
 
+Use RoboUniverse as an experimental offline evaluation backend. Standard cases
+use native joint targets and a final verifier. RLinf multi-environment training
+requires a client that collects this terminal verdict.
+
 Install [the simulator dependencies](../../requirements/rl-robouniverse.txt)
-in the Isaac Sim interpreter. Set `ROBOUNIVERSE_RLINF_ROOT` to an RLinf checkout
-with the RoboUniverse materializer, `ROBOUNIVERSE_SIM_PYTHON` to the simulator
-interpreter, and `ROBOUNIVERSE_DATA_ROOT` to the published catalog and case
-archives. Set `RPENT_ROBOUNIVERSE_ASSET_CACHE` to reuse downloaded assets.
+in the Isaac Sim 5.1 interpreter. Set `ROBOUNIVERSE_RLINF_ROOT` to the RLinf
+checkout with the catalog and materializer from [RLinf PR #1935](https://github.com/RLinf/RLinf/pull/1935).
+The tested revision is [`2cda145f`](https://github.com/QuanluZhang/RLinf/tree/2cda145f96af6bc8346835cbb2437ab2e8146b1c/rlinf/envs/sim/robouniverse).
+Set `ROBOUNIVERSE_SIM_PYTHON` to the simulator interpreter,
+`ROBOUNIVERSE_DATA_ROOT` to the published catalog and case archives, and
+`RPENT_ROBOUNIVERSE_ASSET_CACHE` to reuse downloaded assets.
+
+Each episode starts a fresh Isaac Sim process. The pool defaults to a
+10 GiB free VRAM threshold and an 8 GiB opening reservation per episode.
+Adjust these settings with `--min-free-vram-gb` and `--open-est-vram-gb`
+after measuring the target GPU and task mix.
 
 ```bash
 python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
@@ -117,8 +128,10 @@ python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
 Open a case with `"task":{"environment":"robouniverse","case":"000350_drawer_slide","seed":0}`.
 The opening observation supplies the external and wrist RGB images and
 the measured joint positions. The case's joint names, units, and limits
-define the native target vector. Set `ROBOUNIVERSE_KINEMATICS_DIR` to load
-operator-supplied Cartesian calibration for matching cases.
+define the native target vector. Use `view_env` and post-action views for
+RGB observations. The shared `segment` and `back_project` tools require
+aligned depth. Set `ROBOUNIVERSE_KINEMATICS_DIR` to load operator-supplied
+Cartesian calibration for matching cases.
 
 In joint mode, `task.joint_target_ticks` defaults to `1`. Set it to `4` to
 hold each target for up to four control ticks and stop early when every
@@ -128,9 +141,10 @@ result reports the largest normalized joint error and stops the batch.
 Set `task.confirm_finish=true` to have the first model-issued `finish`
 return an overview. The model can continue operating or call `finish`
 again for official verification. Reaching the physics step limit grades
-the final state immediately. The rollout client can request final
-verification through the execute endpoint with
-`{"name":"finish","arguments":{},"finalize":true}`. Later finalization
+the final state immediately. An open response with `"finalize_on_exit":true`
+tells the rollout client to collect the verifier's verdict, including when the
+planner stops before calling `finish`. Send
+`{"name":"finish","arguments":{},"finalize":true}` to the execute endpoint. Later finalization
 requests return the cached verdict.
 
 #### MetaWorld

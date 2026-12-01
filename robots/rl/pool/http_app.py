@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from robots.rl.envs.registry import get_env_spec
 from robots.rl.pool.manager import SimPoolManager
 from robots.rl.pool.router import SimPoolRouter, _wants_binary
 from robots.rl.pool.vram import SimPoolCapacityError
@@ -129,7 +130,7 @@ def create_app(manager: SimPoolManager) -> FastAPI:
     @app.post("/sessions/{session_id}/execute")
     async def execute(session_id: str, req: ExecuteRequest, request: Request):
         if req.finalize and (
-            manager.environment != "robouniverse"
+            not get_env_spec(manager.environment).finalize_on_exit
             or req.name != "finish"
             or req.arguments
         ):
