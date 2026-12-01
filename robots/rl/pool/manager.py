@@ -187,9 +187,7 @@ class SimPoolManager:
         )
         await asyncio.gather(
             *(
-                self._spawn_worker(
-                    self.gpus[i % len(self.gpus)] if self.gpus else None
-                )
+                self._spawn_worker(self.gpus[i % len(self.gpus)] if self.gpus else None)
                 for i in range(self.num_workers)
             )
         )
@@ -410,9 +408,7 @@ class SimPoolManager:
                     continue
                 self._idle.put_nowait(first)
 
-            free_mib = (
-                await self._vram_monitor.get_free_mib() if want_vram else {}
-            )
+            free_mib = await self._vram_monitor.get_free_mib() if want_vram else {}
 
             if is_disconnected is not None and await is_disconnected():
                 raise asyncio.CancelledError(
@@ -637,9 +633,7 @@ class SimPoolManager:
             return {"closed": False, "already_closed": True}
         worker.episodes += 1
         at_limit = 0 < self.max_episodes_per_worker <= worker.episodes
-        unavailable = (
-            not worker.alive or worker.busy or worker.proc.poll() is not None
-        )
+        unavailable = not worker.alive or worker.busy or worker.proc.poll() is not None
         if worker.replaced or unavailable:
             asyncio.create_task(self._replace_worker(worker))
             return {"closed": True, "recycled": True}

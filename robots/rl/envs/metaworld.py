@@ -16,16 +16,13 @@
 
 import hashlib
 import pickle
-from typing import Annotated
 
 import numpy as np
-from pydantic import Field
 
 from robots.rl import geometry
 from robots.rl.geometry import Coordinates, grasp_axes
 from robots.rl.perception import RecordedPerception
-from robots.rl.toolkit import Vector3
-from rpent.tools import ToolResult, tool
+from rpent.tools import ToolResult
 
 NATIVE_HORIZON = 500
 TASK_DESCRIPTIONS = {
@@ -210,7 +207,9 @@ class Scene:
             center_dist = float(
                 np.linalg.norm(self.data.geom_xpos[lg] - self.data.geom_xpos[rg])
             )
-            half_thick = float(self.model.geom_size[lg][1] + self.model.geom_size[rg][1])
+            half_thick = float(
+                self.model.geom_size[lg][1] + self.model.geom_size[rg][1]
+            )
             return max(0.0, center_dist - half_thick)
         except Exception:
             return max(0.0, fallback_site_gap_m - _SITE_TO_INNER_PAD_OFFSET_M)
@@ -372,9 +371,7 @@ class Scene:
 class LocalMetaWorldEnv:
     """One local Sawyer scene with the worker's task metadata."""
 
-    def __init__(
-        self, task_name, index, max_episode_steps=10000, task_language=None
-    ):
+    def __init__(self, task_name, index, max_episode_steps=10000, task_language=None):
         self.task_language = task_language or TASK_DESCRIPTIONS[task_name]
         self.scene = Scene(task_name, index, max_episode_steps)
         self.identity = self.scene.identity

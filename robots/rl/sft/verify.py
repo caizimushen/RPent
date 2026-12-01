@@ -16,10 +16,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from pathlib import Path
 import re
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from robots.rl.sft.export import (
@@ -130,9 +130,7 @@ def verify_exported_samples(
 ) -> dict[str, Any]:
     """Verify exported samples against Qwen3.5 Jinja tokenizer and ``ms-swift`` labels."""
     subset = samples[:verify_limit] if verify_limit is not None else samples
-    pre_subset = (
-        precomputed_hf[: len(subset)] if precomputed_hf is not None else None
-    )
+    pre_subset = precomputed_hf[: len(subset)] if precomputed_hf is not None else None
     if tokenizer is None and tokenizer_path is not None:
         from transformers import AutoTokenizer
 
@@ -192,9 +190,13 @@ def verify_exported_samples(
                 )
             active_segments = [text for text, scale in segments if scale > 0.0]
             if not active_segments:
-                raise AssertionError("ms-swift produced zero supervised assistant tokens")
+                raise AssertionError(
+                    "ms-swift produced zero supervised assistant tokens"
+                )
             if any("<|image_pad|>" in text for text in active_segments):
-                raise AssertionError("ms-swift leaked image tokens into supervised labels")
+                raise AssertionError(
+                    "ms-swift leaked image tokens into supervised labels"
+                )
 
             expected_masked_msgs = sum(
                 1
@@ -225,17 +227,13 @@ def verify_exported_samples(
                         else ms_text
                     )
                     diff_idx = next(
-                        (
-                            i
-                            for i, (a, b) in enumerate(zip(cmp_ms, hf_text))
-                            if a != b
-                        ),
+                        (i for i, (a, b) in enumerate(zip(cmp_ms, hf_text)) if a != b),
                         min(len(cmp_ms), len(hf_text)),
                     )
                     raise AssertionError(
                         f"ms-swift vs Qwen3.5 HF Jinja mismatch at char {diff_idx}:\n"
-                        f"  ms-swift: {cmp_ms[max(0, diff_idx - 80):diff_idx + 120]!r}\n"
-                        f"  hf-jinja: {hf_text[max(0, diff_idx - 80):diff_idx + 120]!r}"
+                        f"  ms-swift: {cmp_ms[max(0, diff_idx - 80) : diff_idx + 120]!r}\n"
+                        f"  hf-jinja: {hf_text[max(0, diff_idx - 80) : diff_idx + 120]!r}"
                     )
 
     token_stats: dict[str, int] = {}
@@ -244,7 +242,9 @@ def verify_exported_samples(
         token_stats = {
             "total_tokens_min": ordered[0],
             "total_tokens_p50": ordered[len(ordered) // 2],
-            "total_tokens_p95": ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
+            "total_tokens_p95": ordered[
+                min(len(ordered) - 1, int(len(ordered) * 0.95))
+            ],
             "total_tokens_max": ordered[-1],
         }
     return {

@@ -174,7 +174,9 @@ async def run_episode(
     sim_client = SimPoolClient(client)
 
     active_model_url = model_url.rstrip("/")
-    url_holder = active_url_holder if active_url_holder is not None else [active_model_url]
+    url_holder = (
+        active_url_holder if active_url_holder is not None else [active_model_url]
+    )
     url_holder[0] = active_model_url
 
     try:

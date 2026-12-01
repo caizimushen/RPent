@@ -80,7 +80,10 @@ def _clip_norm(vector: np.ndarray, limit: float) -> np.ndarray:
     return vector if norm <= limit else vector * (limit / norm)
 
 
-def _stalled(errors: Sequence[tuple[float, float]] | deque[tuple[float, float]], config: ControlConfig) -> bool:
+def _stalled(
+    errors: Sequence[tuple[float, float]] | deque[tuple[float, float]],
+    config: ControlConfig,
+) -> bool:
     if len(errors) <= config.stall_steps:
         return False
     old_d, old_a = errors[-1 - config.stall_steps]
@@ -120,7 +123,8 @@ class CartesianServoMixin:
         *,
         check_ended_first: bool = False,
         tcp_world_fn: Callable[[], np.ndarray] | None = None,
-        site_target_fn: Callable[[np.ndarray, np.ndarray, Measurement], np.ndarray] | None = None,
+        site_target_fn: Callable[[np.ndarray, np.ndarray, Measurement], np.ndarray]
+        | None = None,
     ) -> ToolResult:
         """Servo native end-effector toward world ``(target, goal)`` pose."""
         config = self._config
@@ -160,7 +164,9 @@ class CartesianServoMixin:
             if check_ended_first:
                 if self.ended:  # type: ignore[attr-defined]
                     reason = self._ended_reason()  # type: ignore[attr-defined]
-                elif within and (settled or stalled or steps >= config.max_motion_steps):
+                elif within and (
+                    settled or stalled or steps >= config.max_motion_steps
+                ):
                     break
                 elif steps >= config.max_motion_steps:
                     reason = "max_steps"
@@ -233,11 +239,7 @@ class CartesianServoMixin:
             current = self._measure_native()  # type: ignore[attr-defined]
             cur_open = float(current.opening)
             error = opening - cur_open
-            still = (
-                still + 1
-                if abs(cur_open - previous) < config.settle_opening
-                else 0
-            )
+            still = still + 1 if abs(cur_open - previous) < config.settle_opening else 0
             previous = cur_open
             settled = still >= config.settle_steps
             within = abs(error) <= config.opening_tolerance

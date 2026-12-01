@@ -165,7 +165,10 @@ def calibrate(env):
     env._rpent_finger_pad_cal = {
         arm: (
             tools[arm]["finger_links"],
-            [np.asarray(v, dtype=np.float64) for v in tools[arm]["pad_offsets_in_finger_m"]],
+            [
+                np.asarray(v, dtype=np.float64)
+                for v in tools[arm]["pad_offsets_in_finger_m"]
+            ],
         )
         for arm in ("left", "right")
     }

@@ -130,8 +130,7 @@ class RoboDojoRLPrimitives(RecordedPerception):
         del state
         terminated = self.native_success()
         truncated = not terminated and (
-            bool(self.env.episode_ended)
-            or self.env_steps >= self._max_episode_steps
+            bool(self.env.episode_ended) or self.env_steps >= self._max_episode_steps
         )
         return {"terminated": terminated, "truncated": truncated}
 
@@ -278,9 +277,7 @@ class RoboDojoRLPrimitives(RecordedPerception):
         result = self._native_call(self.native.set_gripper, arm=arm, val=opening)
         if not self._check_execution(result):
             return result
-        measured = float(
-            self._native_call(self.env.get_motion_state)[f"{arm}_gripper"]
-        )
+        measured = float(self._native_call(self.env.get_motion_state)[f"{arm}_gripper"])
         result.data.update(
             arm=arm,
             opening=round(measured, 3),

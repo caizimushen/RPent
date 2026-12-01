@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 import json
-from pathlib import Path
 import random
 import re
 import threading
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -54,7 +54,9 @@ def parse_model_urls(
                 urls.append(cleaned)
     deduped = list(dict.fromkeys(urls))
     if not deduped:
-        raise ValueError("Provide at least one URL via --model-url or --model-urls-file")
+        raise ValueError(
+            "Provide at least one URL via --model-url or --model-urls-file"
+        )
     return deduped
 
 
@@ -70,9 +72,13 @@ def detect_provider(
         return provider
     lower_model = model_name.lower()
     lower_urls = " ".join(u.lower() for u in model_urls)
-    if api_key or "deepseek" in lower_model or any(
-        hint in lower_urls
-        for hint in ("infini-ai", "deepseek", "openai.com", "openrouter", "maas")
+    if (
+        api_key
+        or "deepseek" in lower_model
+        or any(
+            hint in lower_urls
+            for hint in ("infini-ai", "deepseek", "openai.com", "openrouter", "maas")
+        )
     ):
         return "openai"
     return "sglang"
@@ -88,7 +94,9 @@ def split_inline_thinking(
         else None
     )
     if clean_rc is not None:
-        clean_c = content.strip() if isinstance(content, str) and content.strip() else None
+        clean_c = (
+            content.strip() if isinstance(content, str) and content.strip() else None
+        )
         return clean_c, clean_rc
     if not isinstance(content, str):
         return None, None
@@ -109,7 +117,7 @@ class EndpointPool:
 
     def __init__(self, urls: Sequence[str]) -> None:
         self.urls = [u.rstrip("/") for u in urls]
-        self._inflight: dict[str, int] = {u: 0 for u in self.urls}
+        self._inflight: dict[str, int] = dict.fromkeys(self.urls, 0)
 
     def acquire(self) -> str:
         min_load = min(self._inflight.values())
@@ -177,7 +185,8 @@ class CompactionTokenCounter:
 
     def count_prompt_tokens(self, conv: EpisodeConversation) -> int:
         wire_msgs = [
-            _normalize_for_hf_template(m) for m in conv.wire_messages(inline_base64=False)
+            _normalize_for_hf_template(m)
+            for m in conv.wire_messages(inline_base64=False)
         ]
         with self._lock:
             text = self._tokenizer.apply_chat_template(
@@ -317,7 +326,11 @@ async def _post_llm_with_retry(
             if attempt >= max_retries:
                 break
             delay = _retry_delay_s(attempt)
-            if endpoint_pool is not None and attempt >= 1 and len(endpoint_pool.urls) > 1:
+            if (
+                endpoint_pool is not None
+                and attempt >= 1
+                and len(endpoint_pool.urls) > 1
+            ):
                 next_url = endpoint_pool.failover(active_url)
                 if next_url != active_url:
                     logger.warning(

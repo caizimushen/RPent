@@ -245,9 +245,7 @@ class ActionBatch:
                 reason = "terminated" if result.data.get("terminated") else "truncated"
             elif result.data.get("status") == "error":
                 reason = (
-                    result.data.get("error")
-                    or result.data.get("reason")
-                    or "error"
+                    result.data.get("error") or result.data.get("reason") or "error"
                 )
             elif result.data.get("status") == "partial":
                 partial_reason = result.data.get("reason")
@@ -570,7 +568,10 @@ class RLToolkit(Toolkit):
                 if isinstance(jaw, Mapping):
                     for arm, value in jaw.items():
                         if isinstance(state.get(arm), Mapping):
-                            state[arm] = {**state[arm], "jaw_mm": round(float(value), 1)}
+                            state[arm] = {
+                                **state[arm],
+                                "jaw_mm": round(float(value), 1),
+                            }
                 elif jaw is not None:
                     state["jaw_mm"] = round(float(jaw), 1)
                     state.pop("finger_gap_m", None)

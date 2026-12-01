@@ -23,10 +23,9 @@ from __future__ import annotations
 
 import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
-import sys
+from pathlib import Path
 
 
 def _copy_tree(src: Path, dst: Path, *, excludes: tuple[str, ...] = ()) -> None:
@@ -124,11 +123,18 @@ def rewrite_staged_venv(
         text = pth.read_text(encoding="utf-8", errors="ignore")
         new_text = text
         if staged_rpent is not None and (
-            "rpent" in name_low and ("editable" in name_low or "source" in name_low or "consolidated" in name_low)
+            "rpent" in name_low
+            and (
+                "editable" in name_low
+                or "source" in name_low
+                or "consolidated" in name_low
+            )
         ):
             new_text = f"{staged_rpent}\n"
-        elif staged_rlinf is not None and "rlinf" in name_low and (
-            "editable" in name_low or "source" in name_low
+        elif (
+            staged_rlinf is not None
+            and "rlinf" in name_low
+            and ("editable" in name_low or "source" in name_low)
         ):
             new_text = f"{staged_rlinf}\n"
         else:
@@ -185,13 +191,17 @@ def main() -> None:
     staged_rpent: Path | None = None
     if args.rpent_src is not None:
         staged_rpent = stage_root / "RPent"
-        _copy_tree(args.rpent_src, staged_rpent, excludes=(".git", "__pycache__", "*.pyc"))
+        _copy_tree(
+            args.rpent_src, staged_rpent, excludes=(".git", "__pycache__", "*.pyc")
+        )
         print(f"Staged RPent -> {staged_rpent}")
 
     staged_rlinf: Path | None = None
     if args.rlinf_src is not None:
         staged_rlinf = stage_root / "RLinf"
-        _copy_tree(args.rlinf_src, staged_rlinf, excludes=(".git", "__pycache__", "*.pyc"))
+        _copy_tree(
+            args.rlinf_src, staged_rlinf, excludes=(".git", "__pycache__", "*.pyc")
+        )
         print(f"Staged RLinf -> {staged_rlinf}")
 
     staged_python: Path | None = None

@@ -545,8 +545,12 @@ def test_sim_pool_post_oom_gpu_switch_and_execute_oom_recycle() -> None:
 
         mgr._replace_worker = _fake_replace  # type: ignore[method-assign]
 
-        w0 = _WorkerHandle(0, 0, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, None)
-        w1 = _WorkerHandle(1, 1, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, None)
+        w0 = _WorkerHandle(
+            0, 0, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, None
+        )
+        w1 = _WorkerHandle(
+            1, 1, SimpleNamespace(poll=lambda: None, kill=lambda: None), None, None
+        )
 
         async def _rpc_w0(payload):
             if payload["op"] == "open":
@@ -655,7 +659,9 @@ def test_sim_pool_pending_vram_identity_fifo_drain_reconciliation() -> None:
             await mgr._idle.put(_make_worker(i, hold=True))
         await mgr._idle.put(_make_worker(4, hold=False))
 
-        wave_tasks = [asyncio.create_task(mgr.open_session({"task": {}})) for _ in range(4)]
+        wave_tasks = [
+            asyncio.create_task(mgr.open_session({"task": {}})) for _ in range(4)
+        ]
         await asyncio.wait_for(wave_started.wait(), timeout=2.0)
         assert mgr._pending_open_vram_mb.get(0, 0.0) == pytest.approx(8.0 * 1024.0)
 
@@ -685,12 +691,19 @@ def test_sim_pool_router_cross_host_failover_and_cooldown() -> None:
             if request.url.path == "/health":
                 return httpx.Response(
                     200,
-                    json={"ok": True, "workers_target": 4, "workers_total": 4, "workers_idle": 4},
+                    json={
+                        "ok": True,
+                        "workers_target": 4,
+                        "workers_total": 4,
+                        "workers_idle": 4,
+                    },
                 )
             if request.url.path == "/sessions/open":
                 attempts.append(host)
                 if host == "http://host-a:28552":
-                    return httpx.Response(503, json={"detail": "GPU VRAM below 5.0 GiB"})
+                    return httpx.Response(
+                        503, json={"detail": "GPU VRAM below 5.0 GiB"}
+                    )
                 return httpx.Response(200, json={"session_id": "ok-b"})
             return httpx.Response(200, json={"closed": True})
 

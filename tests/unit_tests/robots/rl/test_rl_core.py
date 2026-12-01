@@ -445,7 +445,10 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
 
             def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
                 if env_name == "robolab":
-                    if self.display_size is None or max(native_shape) <= self.display_size:
+                    if (
+                        self.display_size is None
+                        or max(native_shape) <= self.display_size
+                    ):
                         return native_shape
                     h, w = native_shape
                     scale = self.display_size / max(native_shape)
@@ -564,7 +567,9 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
                 "rgb_cameras": cams,
                 "depth_cameras": cams,
             }
-        monkeypatch.setattr("robots.rl.toolkit.primitive_owner", lambda _: _FakePrimitives)
+        monkeypatch.setattr(
+            "robots.rl.toolkit.primitive_owner", lambda _: _FakePrimitives
+        )
 
         # 1) Default include_jaw_mm=False and image_size=None (F2 + F3 off + F5 opening)
         tk_off = RLToolkit(
@@ -629,9 +634,9 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
         assert res_none.data["results"][0]["position_error_cm"] == pytest.approx(0.12)
         serialized = json.dumps(res_none.data, separators=(",", ":"))
         limit = 800 if is_dual else 700
-        assert (
-            len(serialized) < limit
-        ), f"{env_name} payload too large ({len(serialized)}): {serialized}"
+        assert len(serialized) < limit, (
+            f"{env_name} payload too large ({len(serialized)}): {serialized}"
+        )
 
         # execute_actions with observe=<single_cam> returns latest step image
         target_cam = cams[-1]
@@ -641,7 +646,9 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
         )
         assert len(res_obs.images) == 1
         assert res_obs.data["observation"]["camera"] == target_cam
-        assert res_obs.data["observation"]["step"] == res_obs.data["final_state"]["step"]
+        assert (
+            res_obs.data["observation"]["step"] == res_obs.data["final_state"]["step"]
+        )
         assert res_obs.data["observation"]["images"] == [
             {"camera": target_cam, "size": list(expected_hw)}
         ]
@@ -1011,9 +1018,7 @@ def test_rollout_atomic_save_retry_and_sft_export(tmp_path):
 
     async def _run():
         ep_dir = tmp_path / "episodes" / "libero-t0-s0__r0"
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(_handler)
-        ) as client:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as client:
             return await run_episode(
                 model_url="http://mock/v1",
                 model_name="deepseek-v4.1-flash",
@@ -1051,9 +1056,7 @@ def test_rollout_atomic_save_retry_and_sft_export(tmp_path):
     assert drop is None and ms_sample is not None
     assert isinstance(ms_sample["tools"], str)
     assert len(ms_sample["images"]) == 2
-    assert (
-        sum(m["content"].count("<image>") for m in ms_sample["messages"]) == 2
-    )
+    assert sum(m["content"].count("<image>") for m in ms_sample["messages"]) == 2
     # Trailing tool_response after final execute_actions trimmed cleanly
     assert ms_sample["messages"][-1]["role"] == "tool_call"
     assert ms_sample["messages"][2] == {
@@ -1090,7 +1093,6 @@ def test_rollout_atomic_save_retry_and_sft_export(tmp_path):
 def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path):
     """Verify EndpointPool failover leak fix, Stage-2 force=True compaction, and ManiSkill terminated."""
     import asyncio
-    import json
 
     import httpx
 
@@ -1138,7 +1140,11 @@ def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path
         tools=[],
         environment="libero",
         compaction=CompactionConfig(
-            strategy="base", max_messages=100, keep_messages=2, max_tokens=None, context_window=None
+            strategy="base",
+            max_messages=100,
+            keep_messages=2,
+            max_tokens=None,
+            context_window=None,
         ),
     )
     for i in range(4):
@@ -1146,7 +1152,11 @@ def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path
             content=None,
             reasoning_content=f"step {i}",
             tool_calls=[
-                {"id": f"c{i}", "type": "function", "function": {"name": "view_env", "arguments": "{}"}}
+                {
+                    "id": f"c{i}",
+                    "type": "function",
+                    "function": {"name": "view_env", "arguments": "{}"},
+                }
             ],
         )
         conv.append_tool_result(tool_name="view_env", tool_call_id=f"c{i}", text="{}")
@@ -1237,7 +1247,11 @@ def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path
                 model_url="http://mock/v1",
                 model_name="Qwen3.8-27B",
                 sim_url="http://sim",
-                task={"environment": "maniskill", "task_name": "PickCube-v1", "seed": 0},
+                task={
+                    "environment": "maniskill",
+                    "task_name": "PickCube-v1",
+                    "seed": 0,
+                },
                 output_dir=tmp_path / "ms_fail",
                 client=client,
             )
@@ -1260,7 +1274,10 @@ def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path
                 "prefix_wire_count": 2,
                 "messages": [
                     {"role": "system", "content": "SYS"},
-                    {"role": "user", "content": "Look at literal <image> tag in prompt"},
+                    {
+                        "role": "user",
+                        "content": "Look at literal <image> tag in prompt",
+                    },
                     {
                         "role": "assistant",
                         "content": "ok",
@@ -1277,7 +1294,9 @@ def test_rollout_failover_slot_release_forced_compaction_and_terminated(tmp_path
         dirty_traj, traj_dir=tmp_path, export_format="qwen_hf"
     )
     assert ms_rows == [] and hf_rows == []
-    assert dict(ms_drops) == dict(hf_drops) == {"user_media_tag_contamination:<image>": 1}
+    assert (
+        dict(ms_drops) == dict(hf_drops) == {"user_media_tag_contamination:<image>": 1}
+    )
 
 
 def test_stage_shm_rewrite_staged_venv(tmp_path):
@@ -1297,7 +1316,9 @@ def test_stage_shm_rewrite_staged_venv(tmp_path):
     )
     (site / "__editable__.rpent-0.1.0.pth").write_text("import __editable___rpent\n")
     (site / "rlinf-source.pth").write_text("/old/root/RLinf\n")
-    (venv / "bin" / "pytest").write_text("#!/old/root/envs/robolab/bin/python\nprint(1)\n")
+    (venv / "bin" / "pytest").write_text(
+        "#!/old/root/envs/robolab/bin/python\nprint(1)\n"
+    )
 
     rewritten = rewrite_staged_venv(
         venv,
@@ -1309,7 +1330,9 @@ def test_stage_shm_rewrite_staged_venv(tmp_path):
     )
     assert len(rewritten) == 4
     assert str(py_home) in (venv / "pyvenv.cfg").read_text()
-    assert (site / "__editable__.rpent-0.1.0.pth").read_text().strip() == str(stage_root / "RPent")
+    assert (site / "__editable__.rpent-0.1.0.pth").read_text().strip() == str(
+        stage_root / "RPent"
+    )
     assert (site / "rlinf-source.pth").read_text().strip() == str(stage_root / "RLinf")
     assert (venv / "bin" / "pytest").read_text().startswith(f"#!{venv}/bin/python\n")
 
@@ -1346,14 +1369,19 @@ def test_worker_open_gates_jaw_mm_prompt_for_gripperless_maniskill(monkeypatch):
                     max_episode_steps=100,
                 )
                 self.coordinates = Coordinates(
-                    origin=np.zeros(3), rotation=np.eye(3), table_height_m=0.0, version=0
+                    origin=np.zeros(3),
+                    rotation=np.eye(3),
+                    table_height_m=0.0,
+                    version=0,
                 )
 
             def native_success(self) -> bool:
                 return False
 
             def robot_state(self):
-                return {"pose": {"xyz": [0.1, 0.2, 0.3], "orientation_rpy": [0.0, 0.0, 0.0]}}
+                return {
+                    "pose": {"xyz": [0.1, 0.2, 0.3], "orientation_rpy": [0.0, 0.0, 0.0]}
+                }
 
             def capture(self, camera: str):
                 rgb = np.full((64, 64, 3), 100, dtype=np.uint8)
@@ -1364,7 +1392,8 @@ def test_worker_open_gates_jaw_mm_prompt_for_gripperless_maniskill(monkeypatch):
 
     for has_gripper in (False, True):
         monkeypatch.setattr(
-            "robots.rl.toolkit.primitive_owner", lambda _, g=has_gripper: _make_primitives(g)
+            "robots.rl.toolkit.primitive_owner",
+            lambda _, g=has_gripper: _make_primitives(g),
         )
         host = _WorkerSessionHost(
             environment="maniskill",
@@ -1375,7 +1404,9 @@ def test_worker_open_gates_jaw_mm_prompt_for_gripperless_maniskill(monkeypatch):
             gpu=None,
         )
         monkeypatch.setattr(host, "_build_env", lambda *a, **k: _FakeEnv())
-        opened = host.open({"task": {"task_name": "DrawSVG-v1", "seed": 0}, "include_jaw_mm": True})
+        opened = host.open(
+            {"task": {"task_name": "DrawSVG-v1", "seed": 0}, "include_jaw_mm": True}
+        )
         assert ("jaw_mm" in opened["system_prompt"]) is has_gripper
         host.close()
 
@@ -1583,7 +1614,14 @@ def test_prompt_optimizations_and_deduplication_across_all_envs():
     from robots.rl.envs.registry import ENV_SPECS
     from robots.rl.toolkit import render_prompts
 
-    fixed_base_envs = ("libero", "robotwin", "robodojo", "robolab", "metaworld", "maniskill")
+    fixed_base_envs = (
+        "libero",
+        "robotwin",
+        "robodojo",
+        "robolab",
+        "metaworld",
+        "maniskill",
+    )
 
     for env_name in ENV_SPECS:
         sys_prompt, _ = render_prompts(env_name, reasoning=True, include_jaw_mm=True)
@@ -1596,9 +1634,14 @@ def test_prompt_optimizations_and_deduplication_across_all_envs():
         assert "Action interface:" not in sys_prompt
         assert "Perception does not advance physics." in sys_prompt
         # reasoning=False strips both reasoning guidance sentences cleanly
-        sys_no_reason, _ = render_prompts(env_name, reasoning=False, include_jaw_mm=True)
+        sys_no_reason, _ = render_prompts(
+            env_name, reasoning=False, include_jaw_mm=True
+        )
         assert "lengthy manual rotation-matrix derivations" not in sys_no_reason
-        assert "Call the next tool directly without reasoning or explanatory text." in sys_no_reason
+        assert (
+            "Call the next tool directly without reasoning or explanatory text."
+            in sys_no_reason
+        )
 
     # P1: mobile-base frame-change prose lives only in robocasa
     for env_name in fixed_base_envs:
@@ -1608,7 +1651,10 @@ def test_prompt_optimizations_and_deduplication_across_all_envs():
         assert "no exposed base or lift" not in sys_prompt.lower()
         assert "no base or lift action" not in sys_prompt.lower()
     robocasa_prompt, _ = render_prompts("robocasa", reasoning=True)
-    assert "Moving the base or lift changes the general-frame origin or heading" in robocasa_prompt
+    assert (
+        "Moving the base or lift changes the general-frame origin or heading"
+        in robocasa_prompt
+    )
 
     # P1: maniskill parity (Robot:, 0.4 cm from 0.004 metres, table_height_above_base_cm, conditional dual-arm)
     ms_prompt, _ = render_prompts("maniskill", reasoning=True)

@@ -19,17 +19,15 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
-import struct
 
-from PIL import Image
 import pytest
+from PIL import Image
 
 from robots.rl.conversation import (
     CompactionConfig,
     EpisodeConversation,
     count_image_tokens,
     count_image_tokens_from_size,
-    find_safe_cutoff,
 )
 from robots.rl.rollout import (
     EndpointPool,
@@ -45,7 +43,9 @@ from robots.rl.server import (
 from robots.rl.sft_export import convert_trajectory_to_samples
 
 
-def _make_png(width: int = 64, height: int = 64, color: tuple[int, int, int] = (10, 20, 30)) -> bytes:
+def _make_png(
+    width: int = 64, height: int = 64, color: tuple[int, int, int] = (10, 20, 30)
+) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), color).save(buf, format="PNG")
     return buf.getvalue()
@@ -112,12 +112,20 @@ def test_validate_rejects_nan_and_short_box() -> None:
     assert "No tool executed." in err_msg
 
     err_kind2, _, _, _ = conv.validate_or_retry(
-        [{"id": "call_1_0", "name": "back_project", "arguments": '{"box": [NaN, 0, 10, 10]}'}]
+        [
+            {
+                "id": "call_1_0",
+                "name": "back_project",
+                "arguments": '{"box": [NaN, 0, 10, 10]}',
+            }
+        ]
     )
     assert err_kind2 == "tool_arguments"
 
 
-def test_compaction_records_clean_chain_snapshots_and_sft_masks_prefix(tmp_path: Path) -> None:
+def test_compaction_records_clean_chain_snapshots_and_sft_masks_prefix(
+    tmp_path: Path,
+) -> None:
     img0 = _make_png(512, 512, (1, 2, 3))
     img1 = _make_png(512, 512, (4, 5, 6))
     img2 = _make_png(512, 512, (7, 8, 9))
@@ -148,20 +156,35 @@ def test_compaction_records_clean_chain_snapshots_and_sft_masks_prefix(tmp_path:
         content="Locating target.",
         reasoning_content="Thought 0 " + ("x" * 200),
         tool_calls=[
-            {"id": "call_0_0", "type": "function", "function": {"name": "segment", "arguments": '{"prompt": "mug", "step": null}'}}
+            {
+                "id": "call_0_0",
+                "type": "function",
+                "function": {
+                    "name": "segment",
+                    "arguments": '{"prompt": "mug", "step": null}',
+                },
+            }
         ],
     )
-    conv.append_tool_result(tool_name="segment", tool_call_id="call_0_0", text='{"ok":true}', images=[img1])
+    conv.append_tool_result(
+        tool_name="segment", tool_call_id="call_0_0", text='{"ok":true}', images=[img1]
+    )
 
     # Turn 1 (Chain 0)
     conv.append_assistant(
         content=None,
         reasoning_content="Thought 1 " + ("y" * 200),
         tool_calls=[
-            {"id": "call_1_0", "type": "function", "function": {"name": "segment", "arguments": '{"prompt": "plate"}'}}
+            {
+                "id": "call_1_0",
+                "type": "function",
+                "function": {"name": "segment", "arguments": '{"prompt": "plate"}'},
+            }
         ],
     )
-    conv.append_tool_result(tool_name="segment", tool_call_id="call_1_0", text='{"ok":true}', images=[img2])
+    conv.append_tool_result(
+        tool_name="segment", tool_call_id="call_1_0", text='{"ok":true}', images=[img2]
+    )
 
     # Trigger compaction between Chain 0 and Chain 1
     assert conv.maybe_compact(current_tokens=1500) is True
@@ -172,10 +195,19 @@ def test_compaction_records_clean_chain_snapshots_and_sft_masks_prefix(tmp_path:
         content="Final step.",
         reasoning_content="Thought 2 after compaction",
         tool_calls=[
-            {"id": "call_2_0", "type": "function", "function": {"name": "segment", "arguments": '{"prompt": "bowl"}'}}
+            {
+                "id": "call_2_0",
+                "type": "function",
+                "function": {"name": "segment", "arguments": '{"prompt": "bowl"}'},
+            }
         ],
     )
-    conv.append_tool_result(tool_name="segment", tool_call_id="call_2_0", text='{"done":true}', images=[img3])
+    conv.append_tool_result(
+        tool_name="segment",
+        tool_call_id="call_2_0",
+        text='{"done":true}',
+        images=[img3],
+    )
 
     chains = conv.export_chains()
     assert len(chains) == 2
@@ -235,17 +267,25 @@ def test_compaction_records_clean_chain_snapshots_and_sft_masks_prefix(tmp_path:
     tc_s1 = [m for m in s1["messages"] if m["role"] == "tool_call"]
     assert [m.get("loss") for m in asst_s1] == [False, False, None]
     assert [m.get("loss") for m in tc_s1] == [False, False, None]
-    assert any("[image omitted]" in m["content"] for m in s1["messages"] if m["role"] == "user")
+    assert any(
+        "[image omitted]" in m["content"] for m in s1["messages"] if m["role"] == "user"
+    )
 
 
-def test_sft_export_masks_retry_and_empty_think_and_blocks_special_tokens(tmp_path: Path) -> None:
+def test_sft_export_masks_retry_and_empty_think_and_blocks_special_tokens(
+    tmp_path: Path,
+) -> None:
     traj = {
         "schema_version": 3,
         "episode_key": "ep_retry",
         "query_id": "q1",
         "environment": "libero",
         "model": {"name": "deepseek-v4.1-flash"},
-        "outcome": {"success": False, "turns": 4, "termination_reason": "response_truncated"},
+        "outcome": {
+            "success": False,
+            "turns": 4,
+            "termination_reason": "response_truncated",
+        },
         "tools": SAMPLE_TOOLS,
         "images": {},
         "compaction_events": [],
@@ -262,17 +302,41 @@ def test_sft_export_masks_retry_and_empty_think_and_blocks_special_tokens(tmp_pa
                         "content": None,
                         "reasoning_content": "bad parallel",
                         "tool_calls": [
-                            {"id": "call_00_a", "type": "function", "function": {"name": "segment", "arguments": '{"prompt":"a"}'}},
-                            {"id": "call_00_b", "type": "function", "function": {"name": "segment", "arguments": '{"prompt":"b"}'}},
+                            {
+                                "id": "call_00_a",
+                                "type": "function",
+                                "function": {
+                                    "name": "segment",
+                                    "arguments": '{"prompt":"a"}',
+                                },
+                            },
+                            {
+                                "id": "call_00_b",
+                                "type": "function",
+                                "function": {
+                                    "name": "segment",
+                                    "arguments": '{"prompt":"b"}',
+                                },
+                            },
                         ],
                     },
-                    {"role": "user", "content": "Validation feedback:\nUse one tool call per response.\n\nFix the errors and try again."},
+                    {
+                        "role": "user",
+                        "content": "Validation feedback:\nUse one tool call per response.\n\nFix the errors and try again.",
+                    },
                     # Turn 1: empty thinking -> must be masked!
                     {
                         "role": "assistant",
                         "content": None,
                         "tool_calls": [
-                            {"id": "call_00_c", "type": "function", "function": {"name": "segment", "arguments": '{"prompt":"a"}'}}
+                            {
+                                "id": "call_00_c",
+                                "type": "function",
+                                "function": {
+                                    "name": "segment",
+                                    "arguments": '{"prompt":"a"}',
+                                },
+                            }
                         ],
                     },
                     {"role": "tool", "tool_call_id": "call_00_c", "content": '["ok"]'},
@@ -293,7 +357,9 @@ def test_sft_export_masks_retry_and_empty_think_and_blocks_special_tokens(tmp_pa
         ],
     }
 
-    samples, drops = convert_trajectory_to_samples(traj, traj_dir=tmp_path, include_metadata=True)
+    samples, drops = convert_trajectory_to_samples(
+        traj, traj_dir=tmp_path, include_metadata=True
+    )
     assert not drops
     assert len(samples) == 1
     s = samples[0][0]
@@ -314,7 +380,13 @@ def test_sft_export_masks_retry_and_empty_think_and_blocks_special_tokens(tmp_pa
 def test_rollout_helpers_and_server_binary_unpack() -> None:
     # Deterministic call IDs
     wire, parsed = _normalize_tool_calls_for_turn(
-        [{"id": "call_00_random", "type": "function", "function": {"name": "segment", "arguments": "{}"}}],
+        [
+            {
+                "id": "call_00_random",
+                "type": "function",
+                "function": {"name": "segment", "arguments": "{}"},
+            }
+        ],
         turn_idx=3,
     )
     assert wire[0]["id"] == "call_3_0"
@@ -328,8 +400,14 @@ def test_rollout_helpers_and_server_binary_unpack() -> None:
 
     # Disjoint sharding & multi-suite LIBERO task grouping
     rows = [
-        {"query_id": "s1-t0-0", "answer": json.dumps({"suite": "libero_spatial", "task": 0, "seed": 0})},
-        {"query_id": "s2-t0-0", "answer": json.dumps({"suite": "libero_object", "task": 0, "seed": 0})},
+        {
+            "query_id": "s1-t0-0",
+            "answer": json.dumps({"suite": "libero_spatial", "task": 0, "seed": 0}),
+        },
+        {
+            "query_id": "s2-t0-0",
+            "answer": json.dumps({"suite": "libero_object", "task": 0, "seed": 0}),
+        },
     ]
     sched0 = build_episode_schedule(rows, shard_index=0, num_shards=2)
     sched1 = build_episode_schedule(rows, shard_index=1, num_shards=2)

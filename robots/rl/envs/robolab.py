@@ -24,9 +24,13 @@ from scipy.spatial.transform import Rotation
 
 from robots.rl.envs.servo import (
     CartesianServoMixin,
-    ControlConfig as _ControlConfig,
-    Measurement as _Measurement,
     _clip_norm,
+)
+from robots.rl.envs.servo import (
+    ControlConfig as _ControlConfig,
+)
+from robots.rl.envs.servo import (
+    Measurement as _Measurement,
 )
 from robots.rl.geometry import Coordinates, grasp_axes, world_from_depth
 from robots.rl.perception import RecordedPerception
@@ -158,7 +162,9 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
         return {**state, **self.terminal_flags(state)}
 
     def _fail(self, error: Exception, *, execution_uncertain: bool) -> None:
-        self._record_infrastructure_error(error, execution_uncertain=execution_uncertain)
+        self._record_infrastructure_error(
+            error, execution_uncertain=execution_uncertain
+        )
 
     def _step(self, action: np.ndarray) -> None:
         self._check_cancelled()

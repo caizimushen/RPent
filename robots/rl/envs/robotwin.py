@@ -17,18 +17,17 @@
 from __future__ import annotations
 
 import gc
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image, ImageDraw
-from pydantic import Field
 from scipy.spatial.transform import Rotation
 
 from robots.rl import geometry
 from robots.rl.perception import RecordedPerception
 from robots.robotwin.general import RobotwinFrame, robotwin_calibration
-from rpent.tools import ToolResult, tool
-from rpent.utils.transforms import quaternion_wxyz, rotation_from_wxyz
+from rpent.tools import ToolResult
+from rpent.utils.transforms import quaternion_wxyz
 
 _POSITION_TOL_M = 0.004
 _ROTATION_TOL_RAD = 0.02

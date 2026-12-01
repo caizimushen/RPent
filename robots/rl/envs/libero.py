@@ -28,7 +28,6 @@ from robots.rl.envs.servo import (
     ControlConfig,
     Measurement,
     _clip_norm,
-    _stalled,
 )
 from robots.rl.geometry import Coordinates, grasp_axes
 from robots.rl.perception import RecordedPerception
@@ -269,7 +268,9 @@ class LiberoRLPrimitives(CartesianServoMixin, RecordedPerception):
     def set_gripper(self, opening: float) -> ToolResult:
         """Drive the gripper to a normalized opening while holding the end-effector pose."""
 
-        def _apply(action: np.ndarray, _opening: float, error: float, within: bool) -> None:
+        def _apply(
+            action: np.ndarray, _opening: float, error: float, within: bool
+        ) -> None:
             action[6] = 0.0 if within else float(-np.sign(error))
 
         return self._run_set_gripper(opening, apply_gripper=_apply)

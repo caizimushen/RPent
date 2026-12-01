@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 import numpy as np
 from pydantic import Field
@@ -27,7 +27,6 @@ from robots.rl.envs.servo import (
     ControlConfig,
     Measurement,
     _clip_norm,
-    _stalled,
 )
 from robots.rl.geometry import (
     Coordinates,
@@ -474,7 +473,9 @@ class ManiSkillArm(CartesianServoMixin):
         if not self.has_gripper:
             raise UnsupportedRobotPolicy(f"{self.agent.uid} has no gripper")
 
-        def _apply(action: np.ndarray, target_opening: float, _error: float, _within: bool) -> None:
+        def _apply(
+            action: np.ndarray, target_opening: float, _error: float, _within: bool
+        ) -> None:
             self._command_gripper(action, target_opening)
 
         return self._run_set_gripper(opening, apply_gripper=_apply)

@@ -38,7 +38,9 @@ def _retry_delay_s(attempt: int, base_s: float = 2.0, cap_s: float = 30.0) -> fl
     return min(cap_s, base_s * (2**attempt)) * random.uniform(0.8, 1.2)
 
 
-def _decode_binary_or_json_images(resp: httpx.Response) -> tuple[dict[str, Any], list[bytes]]:
+def _decode_binary_or_json_images(
+    resp: httpx.Response,
+) -> tuple[dict[str, Any], list[bytes]]:
     if BINARY_EXECUTE_MEDIA_TYPE in resp.headers.get("content-type", ""):
         return unpack_execute_response(resp.content)
     data = resp.json()
@@ -97,7 +99,9 @@ class SimPoolClient:
                     "reasoning": reasoning,
                     "include_jaw_mm": include_jaw_mm,
                     "record_artifacts": record_artifacts,
-                    "output_dir": output_dir if (record_artifacts and output_dir) else None,
+                    "output_dir": output_dir
+                    if (record_artifacts and output_dir)
+                    else None,
                 }
                 if cohort_id is not None:
                     payload["cohort_id"] = cohort_id

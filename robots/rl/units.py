@@ -38,6 +38,7 @@ def default_image_size(environment: str) -> int | None:
     """Return the default VLM display resolution for ``environment``."""
     return DEFAULT_IMAGE_SIZE.get(environment, 512)
 
+
 _LENGTH_FIELDS = frozenset({"xyz", "world_xyz", "tcp_xyz", "base_xyz", "vx", "vy"})
 _LINEAR_BOUNDS = frozenset(
     {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"}
@@ -339,9 +340,7 @@ def coordinate_definition(declaration: Tool) -> Tool:
     )
 
 
-def publish_tool_schema(
-    declaration: Tool, *, cameras: tuple[str, ...] = ()
-) -> Tool:
+def publish_tool_schema(declaration: Tool, *, cameras: tuple[str, ...] = ()) -> Tool:
     """Apply the canonical RPent schema pipeline (general frame -> strict -> cm).
 
     Ordering is load-bearing: ``strict_tool`` injects ``z_range_m`` nullability

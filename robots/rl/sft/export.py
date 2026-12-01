@@ -17,12 +17,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-import json
 from pathlib import Path
-import re
 from typing import Any, Literal
 
 from PIL import Image
@@ -70,7 +70,12 @@ _FORBIDDEN_IN_REASONING = (
     "</think>",
 )
 _INFRA_TERMINATION_REASONS = frozenset(
-    {"infrastructure_error", "context_limit", "context_length_exceeded", "content_filter"}
+    {
+        "infrastructure_error",
+        "context_limit",
+        "context_length_exceeded",
+        "content_filter",
+    }
 )
 _TOOL_RESULT_CALL_ID_RE = re.compile(r'tool_call_id="([^"]+)"')
 
@@ -129,9 +134,7 @@ def _strip_top_level_nulls(args: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in args.items() if v is not None}
 
 
-def _check_text_contamination(
-    text: str | None, forbidden: Sequence[str]
-) -> str | None:
+def _check_text_contamination(text: str | None, forbidden: Sequence[str]) -> str | None:
     if not text:
         return None
     for marker in forbidden:
@@ -186,7 +189,9 @@ def _normalize_legacy_call_ids(
                         txt = str(part.get("text", ""))
                         if "tool_call_id=" in txt:
                             txt = _TOOL_RESULT_CALL_ID_RE.sub(
-                                lambda m: f'tool_call_id="{id_map.get(m.group(1), m.group(1))}"',
+                                lambda m: (
+                                    f'tool_call_id="{id_map.get(m.group(1), m.group(1))}"'
+                                ),
                                 txt,
                             )
                         new_parts.append({**part, "text": txt})
@@ -231,7 +236,9 @@ def _format_ms_swift_assistant_content(
     """Wrap assistant reasoning in ``<think>...</think>`` matching Qwen3.5 Jinja."""
     reasoning = (reasoning_content or "").strip()
     text = (content or "").strip()
-    think_block = f"<think>\n{reasoning}\n</think>" if reasoning else "<think>\n\n</think>"
+    think_block = (
+        f"<think>\n{reasoning}\n</think>" if reasoning else "<think>\n\n</think>"
+    )
     if text:
         return f"{think_block}\n\n{text}"
     return f"{think_block}\n\n"
@@ -274,7 +281,9 @@ def _extract_chains(
                     {
                         "chain_id": 0,
                         "compaction_event_index": None,
-                        "prefix_wire_count": 2 if len(full_msgs) >= 2 else len(full_msgs),
+                        "prefix_wire_count": 2
+                        if len(full_msgs) >= 2
+                        else len(full_msgs),
                         "messages": list(full_msgs),
                         "compaction_triggered_after": False,
                     }
@@ -1048,7 +1057,9 @@ def main() -> None:
                     )
                     total_toks = text_toks + vision_toks - len(clean.image_abs_paths)
                     if total_toks > args.max_seq_tokens:
-                        drop_counts[f"exceeds_max_seq_tokens:{args.max_seq_tokens}"] += 1
+                        drop_counts[
+                            f"exceeds_max_seq_tokens:{args.max_seq_tokens}"
+                        ] += 1
                         continue
                     hf_rendered = (hf_text, total_toks)
 

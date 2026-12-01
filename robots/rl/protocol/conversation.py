@@ -56,9 +56,9 @@ TOOL_RESPONSE_CLOSE = "\n</tool_response>"
 IMAGE_PLACEHOLDER_PREFIX = "rpent-image://"
 PATCH_SIZE = 16
 MERGE_SIZE = 2
-MIN_IMAGE_PIXELS = 65536      # Qwen3.5 preprocessor_config.json shortest_edge
-MAX_IMAGE_PIXELS = 16777216   # Qwen3.5 preprocessor_config.json longest_edge
-DEFAULT_IMAGE_TOKENS = 256    # Fallback when PNG bytes cannot be decoded (512x512 = 256)
+MIN_IMAGE_PIXELS = 65536  # Qwen3.5 preprocessor_config.json shortest_edge
+MAX_IMAGE_PIXELS = 16777216  # Qwen3.5 preprocessor_config.json longest_edge
+DEFAULT_IMAGE_TOKENS = 256  # Fallback when PNG bytes cannot be decoded (512x512 = 256)
 
 
 def file_id_for(png_bytes: bytes) -> str:
@@ -382,9 +382,7 @@ class CompactionConfig:
         raw_max_fraction = data.get("max_fraction", 0.7)
         raw_max_tokens = data.get("max_tokens")
         return cls(
-            max_messages=(
-                None if raw_max_messages is None else int(raw_max_messages)
-            ),
+            max_messages=(None if raw_max_messages is None else int(raw_max_messages)),
             keep_messages=int(data.get("keep_messages", 10)),
             context_window=(
                 None if raw_context_window is None else int(raw_context_window)
@@ -453,8 +451,7 @@ def _strip_message_thinking(msg: LogicalMessage) -> LogicalMessage:
     ):
         return msg
     new_wire = tuple(
-        {k: v for k, v in item.items() if k != "reasoning_content"}
-        for item in msg.wire
+        {k: v for k, v in item.items() if k != "reasoning_content"} for item in msg.wire
     )
     return LogicalMessage(
         kind=msg.kind,
@@ -593,9 +590,7 @@ class EpisodeConversation:
     def total_image_tokens(self) -> int:
         return sum(msg.image_tokens for msg in self.messages)
 
-    def estimate_tokens(
-        self, count_text: Callable[[str], int] | None = None
-    ) -> int:
+    def estimate_tokens(self, count_text: Callable[[str], int] | None = None) -> int:
         return estimate_logical_tokens(self.messages, self.tools, count_text)
 
     def all_images_by_id(self) -> dict[str, bytes]:
@@ -631,7 +626,9 @@ class EpisodeConversation:
         """Flatten active logical messages into template dicts (or Base64-inlined OpenAI dicts)."""
         return self._wire_from(self.messages, inline_base64=inline_base64)
 
-    def full_wire_messages(self, *, inline_base64: bool = False) -> list[dict[str, Any]]:
+    def full_wire_messages(
+        self, *, inline_base64: bool = False
+    ) -> list[dict[str, Any]]:
         """Flatten lossless uncompacted logical messages into template dicts."""
         source = self.full_messages if self.record_history else self.messages
         return self._wire_from(source, inline_base64=inline_base64)
@@ -706,7 +703,9 @@ class EpisodeConversation:
         est_before = estimate_logical_tokens(self.messages, self.tools, count_text)
         start_img_idx = 1 if cfg.preserve_opening_images else 0
         image_indices = [
-            i for i in range(start_img_idx, len(self.messages)) if self.messages[i].images
+            i
+            for i in range(start_img_idx, len(self.messages))
+            if self.messages[i].images
         ]
         keep_img = max(0, cfg.keep_recent_images)
         drop_img_set = (
@@ -843,7 +842,9 @@ class EpisodeConversation:
             call_ids = tuple(
                 str(tc.get("id") or "") for tc in (message.get("tool_calls") or ())
             )
-            msg = LogicalMessage(kind="assistant", wire=(message,), tool_call_ids=call_ids)
+            msg = LogicalMessage(
+                kind="assistant", wire=(message,), tool_call_ids=call_ids
+            )
         else:
             msg = assistant_message(
                 content=content,
