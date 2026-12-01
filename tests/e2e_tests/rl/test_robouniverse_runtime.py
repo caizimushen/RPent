@@ -34,7 +34,11 @@ pytestmark = pytest.mark.skipif(
 @pytest.mark.timeout(420)
 @pytest.mark.parametrize(
     "case,joint_count",
-    [("000247_rotate_twist", 9), ("agx8000__ep_0141f9b64562e6cdbfae", 16)],
+    [
+        ("000247_rotate_twist", 9),
+        ("000350_drawer_slide", 9),
+        ("agx8000__ep_0141f9b64562e6cdbfae", 16),
+    ],
 )
 def test_robouniverse_native_episode(case, joint_count, tmp_path):
     gpu = int(os.environ.get("ROBOUNIVERSE_E2E_GPU", "0"))
@@ -47,15 +51,28 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
 
     try:
         started = time.monotonic()
-        opened = host.open(
-            {
-                "task": {"case": case, "seed": 0},
-                "max_episode_steps": 64,
-                "image_size": 640,
-                "record_artifacts": True,
-                "output_dir": str(tmp_path),
-            }
-        )
+        request = {
+            "task": {
+                "case": case,
+                "seed": 0,
+                "control_space": "cartesian",
+                "reuse_runtime": True,
+            },
+            "max_episode_steps": 64,
+            "image_size": 640,
+            "record_artifacts": False,
+            "output_dir": str(tmp_path),
+        }
+        opened = host.open(request)
+        process = host._env._process
+        meta = host._env.get_env_meta()
+        if case == "000350_drawer_slide":
+            from robots.rl.robouniverse.kinematics import RoboUniverseKinematics
+
+            live_only = {**meta, "archive_sha256": None}
+            joints = host._env.get_obs()["joint_position"]
+            assert RoboUniverseKinematics.from_default(live_only, joints) is not None
+            print("Verified the Panda URDF against the live USD tip frame.")
         print(f"{case}: opened in {time.monotonic() - started:.1f} s", flush=True)
         initial = json.loads(opened["initial_observation"])
         state = initial["state"]
@@ -63,6 +80,7 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         assert state["env_steps"] == 0
         assert opened["init_state_id"] == 0
         assert opened["finalize_on_exit"] is True
+        assert initial["position_unit"] == "cm"
         views = execute("view_env", camera="all")
         assert len(views["images"]) == 2
         for data in views["images"]:
@@ -70,30 +88,28 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
                 assert image.size == (640, 480)
                 assert np.asarray(image.convert("RGB")).std() > 1
 
-        if initial.get("position_unit") == "cm":
+        if case == "000350_drawer_slide":
+            # The drawer reference starts with the gripper closing around its handle.
+            action = {"action": "set_gripper", "opening": 0.3}
+        else:
             arms = state.get("arms")
             arm = "left" if arms else None
-            measured = (arms[arm] if arm else state)["pose"]["xyz"]
+            measured = (arms[arm] if arms else state)["pose"]["xyz"]
             target = [measured[0], measured[1], measured[2] + 1.2]
             action = {"action": "move_to", "xyz": target}
             if arm:
                 action["arm"] = arm
-        else:
-            target = np.clip(
-                state["joint_position"], state["action_lower"], state["action_upper"]
-            ).tolist()
-            action = {"action": "set_joint_positions", "positions": target}
         step = execute("execute_actions", actions=[action])
         assert not step["done"] and step["infrastructure_error"] is None
         feedback = json.loads(step["text"])
         final = feedback["final_state"]
         assert final["env_steps"] >= 1
+        assert feedback["results"][0]["status"] == "reached", feedback
         if action["action"] == "move_to":
-            assert feedback["results"][0]["status"] == "reached"
             actual = (final["arms"][arm] if arm else final)["pose"]["xyz"]
             assert abs(actual[2] - target[2]) <= 0.5
         else:
-            assert final["env_steps"] == 1
+            assert abs(final["opening"] - action["opening"]) <= 0.051
         print(
             f"{case}: {action['action']} advanced to step {final['env_steps']}",
             flush=True,
@@ -105,5 +121,17 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         assert finish["success"] == (result["verdict"] == "success")
         assert not finish["truncated"]
         print(f"{case}: RGB pair, {joint_count} targets, official {result['verdict']}")
+        assert host.close()["retained_case"] == case
+        restart = time.monotonic()
+        warm = host.open(request)
+        assert host._env._process is process
+        warm_state = json.loads(warm["initial_observation"])["state"]
+        assert not warm["done"] and warm_state["env_steps"] == 0
+        np.testing.assert_allclose(
+            warm_state["joint_position"], state["joint_position"], atol=0.003
+        )
+        print(f"{case}: same-process reset in {time.monotonic() - restart:.2f} s")
+        second = host.execute({"name": "finish", "arguments": {}, "finalize": True})
+        assert second["done"] and json.loads(second["text"])["env_steps"] == 0
     finally:
-        host.close()
+        host.shutdown()

@@ -59,6 +59,7 @@ class _WorkerHandle:
     replaced: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     scratch_dir: Path | None = None
+    retained_case: str | None = None
 
     async def rpc(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with self.lock:
@@ -375,6 +376,7 @@ class SimPoolManager:
         is_disconnected=None,
         *,
         avoid_gpus: set[int] | None = None,
+        preferred_case: str | None = None,
     ) -> tuple[_WorkerHandle, _VramReservation | None]:
         """Acquire a live idle worker preferring the GPU with the most free VRAM.
 
@@ -384,6 +386,10 @@ class SimPoolManager:
         vram_wait_start: float | None = None
         last_wait_log = 0.0
         avoid = avoid_gpus or set()
+
+        def matches_case(w: _WorkerHandle) -> bool:
+            return preferred_case is not None and w.retained_case == preferred_case
+
         want_vram = bool(self.gpus) and (
             self.min_free_vram_mb > 0.0 or len(set(self.gpus)) > 1
         )
@@ -443,7 +449,8 @@ class SimPoolManager:
                     eligible = [
                         w
                         for w in live_candidates
-                        if w.gpu is None
+                        if matches_case(w)
+                        or w.gpu is None
                         or w.gpu not in free_mib
                         or _eff_free(w) >= self.min_free_vram_mb
                     ]
@@ -451,6 +458,25 @@ class SimPoolManager:
                     eligible = live_candidates
 
                 if not eligible:
+                    cached = next((w for w in live_candidates if w.retained_case), None)
+                    if cached is not None:
+                        for cand in live_candidates:
+                            if cand is not cached:
+                                self._idle.put_nowait(cand)
+                        try:
+                            await asyncio.wait_for(
+                                cached.rpc({"op": "evict_idle"}), timeout=30.0
+                            )
+                        except asyncio.CancelledError:
+                            asyncio.create_task(self._replace_worker(cached))
+                            raise
+                        except Exception:
+                            asyncio.create_task(self._replace_worker(cached))
+                        else:
+                            cached.retained_case = None
+                            self._idle.put_nowait(cached)
+                        self._vram_monitor.invalidate()
+                        continue
                     idle_gpus = sorted(
                         {w.gpu for w in live_candidates if w.gpu is not None}
                     )
@@ -492,6 +518,7 @@ class SimPoolManager:
                 chosen = max(
                     eligible,
                     key=lambda w: (
+                        matches_case(w),
                         0 if (w.gpu is not None and w.gpu in avoid) else 1,
                         _eff_free(w),
                     ),
@@ -500,14 +527,21 @@ class SimPoolManager:
                 non_avoid = [
                     w for w in live_candidates if w.gpu is None or w.gpu not in avoid
                 ]
-                chosen = non_avoid[0] if non_avoid else live_candidates[0]
+                chosen = next(
+                    (w for w in live_candidates if matches_case(w)),
+                    (non_avoid or live_candidates)[0],
+                )
 
             for cand in live_candidates:
                 if cand is not chosen:
                     self._idle.put_nowait(cand)
 
             reserve_token: _VramReservation | None = None
-            if chosen.gpu is not None and self.open_est_vram_mb > 0.0:
+            if (
+                not matches_case(chosen)
+                and chosen.gpu is not None
+                and self.open_est_vram_mb > 0.0
+            ):
                 reserve_token = self._pending_vram.reserve(
                     chosen.gpu, self.open_est_vram_mb, free_mib
                 )
@@ -519,10 +553,21 @@ class SimPoolManager:
         if self._sleeping:
             raise RuntimeError("SimPoolManager is sleeping; call /pool/wake first")
         avoid_gpus: set[int] = set()
+        task = req["task"]
+        preferred_case = (
+            task.get("case")
+            if task.get("reuse_runtime") is True
+            and not req.get("record_artifacts", False)
+            else None
+        )
         for attempt in range(self.open_oom_retries + 1):
             worker, reserve_token = await self._acquire_idle_worker(
-                is_disconnected, avoid_gpus=avoid_gpus
+                is_disconnected, avoid_gpus=avoid_gpus, preferred_case=preferred_case
             )
+            opening = {"op": "open", **req}
+            if preferred_case is not None and worker.retained_case == preferred_case:
+                opening["require_reuse"] = True
+            worker.retained_case = None
             sid = uuid4().hex
             cohort_id = req.get("cohort_id")
             self._sessions[sid] = worker
@@ -530,7 +575,7 @@ class SimPoolManager:
             closed_cleanly = False
             try:
                 try:
-                    result = await worker.rpc({"op": "open", **req})
+                    result = await worker.rpc(opening)
                 finally:
                     self._pending_vram.release(worker.gpu, reserve_token)
                 if sid not in self._sessions or worker.replaced:
@@ -583,7 +628,8 @@ class SimPoolManager:
 
                 if not worker.replaced and worker.alive and worker.proc.poll() is None:
                     try:
-                        await worker.rpc({"op": "close"})
+                        receipt = await worker.rpc({"op": "close"})
+                        worker.retained_case = receipt.get("retained_case")
                         if not worker.replaced and worker.alive:
                             await self._idle.put(worker)
                     except Exception:
@@ -643,7 +689,8 @@ class SimPoolManager:
             asyncio.create_task(self._replace_worker(worker))
             return {"closed": True, "recycled": True}
         try:
-            await asyncio.wait_for(worker.rpc({"op": "close"}), timeout=30.0)
+            receipt = await asyncio.wait_for(worker.rpc({"op": "close"}), timeout=30.0)
+            worker.retained_case = receipt.get("retained_case")
             if at_limit:
                 asyncio.create_task(self._replace_worker(worker))
                 return {"closed": True, "recycled": True}

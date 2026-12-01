@@ -64,6 +64,14 @@ class WorkerBackend:
     def close_episode(self, host: Any) -> None:
         """Release per-episode runtime state (called before generic env/daemon cleanup)."""
 
+    @property
+    def retained_case(self) -> str | None:
+        """Return the case a worker can reset without opening a new runtime."""
+        return None
+
+    def evict_idle(self) -> None:
+        """Release a retained episode runtime without stopping the worker."""
+
     def shutdown(self, host: Any) -> None:
         """Release worker-lifetime runtime state."""
 
@@ -373,6 +381,26 @@ class RoboUniverseBackend(WorkerBackend):
 
     def __init__(self) -> None:
         self._scratch_dir: Path | None = None
+        self._session: Any = None
+
+    @property
+    def retained_case(self) -> str | None:
+        return self._session.reusable_case if self._session is not None else None
+
+    def evict_idle(self) -> None:
+        session, self._session = self._session, None
+        if session is not None:
+            session.close()
+
+    def close_episode(self, host: Any) -> None:
+        if self._session is not None and host._env is self._session:
+            if self.retained_case is not None:
+                host._env = None
+            else:
+                self._session = None
+
+    def shutdown(self, host: Any) -> None:
+        self.evict_idle()
 
     def start(self, host: Any, *, scratch_dir: Path | None = None) -> None:
         del host
@@ -397,7 +425,23 @@ class RoboUniverseBackend(WorkerBackend):
                 "RoboUniverse needs --assets-path or ROBOUNIVERSE_DATA_ROOT, "
                 "ROBOUNIVERSE_RLINF_ROOT, and ROBOUNIVERSE_SIM_PYTHON"
             )
-        return RoboUniverseSession(
+        reuse = task.get("reuse_runtime") is True and not record_artifacts
+        if (
+            reuse
+            and self.retained_case == task.get("case")
+            and self._session is not None
+        ):
+            try:
+                self._session.reopen(task, max_episode_steps)
+            except BaseException:
+                self.evict_idle()
+                raise
+            return self._session
+
+        self.evict_idle()
+        if task.get("_require_reuse") is True:
+            raise RuntimeError("Retained simulator process exited before reuse")
+        session = RoboUniverseSession(
             task,
             max_episode_steps,
             data_root=data_root,
@@ -409,6 +453,9 @@ class RoboUniverseBackend(WorkerBackend):
             else None,
             scratch_parent=self._scratch_dir,
         )
+        if reuse:
+            self._session = session
+        return session
 
     def toolkit_options(self, task: dict[str, Any]) -> dict[str, Any]:
         return {

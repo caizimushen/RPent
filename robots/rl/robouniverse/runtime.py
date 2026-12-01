@@ -100,6 +100,36 @@ def _environment_for_kit(gpu: int | None) -> tuple[int, dict[str, str]]:
     return device, env
 
 
+def _control_space(task: dict[str, Any]) -> str:
+    space = task.get("control_space", "auto")
+    if space not in ("auto", "cartesian", "joints"):
+        raise ValueError(
+            "RoboUniverse control_space must be auto, cartesian, or joints"
+        )
+    return space
+
+
+def _episode_parameters(task: dict[str, Any], max_episode_steps: int) -> dict[str, Any]:
+    case = task.get("case")
+    if (
+        not isinstance(case, str)
+        or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", case) is None
+    ):
+        raise ValueError("RoboUniverse task requires a published case ID")
+    seed = task.get("seed")
+    if seed is not None and (type(seed) is not int or seed < 0):
+        raise ValueError("RoboUniverse seed must be a nonnegative integer")
+    if type(max_episode_steps) is not int or max_episode_steps <= 0:
+        raise ValueError("RoboUniverse max_episode_steps must be a positive integer")
+    return {
+        "case": case,
+        "seed": seed,
+        "robot": task.get("robot"),
+        "max_episode_steps": max_episode_steps,
+        "control_space": _control_space(task),
+    }
+
+
 class RoboUniverseSession:
     """Own the subprocess for one task and expose its public episode state."""
 
@@ -116,19 +146,7 @@ class RoboUniverseSession:
         scratch_parent: str | Path | None = None,
     ) -> None:
         """Start a simulator interpreter and reset the selected published case."""
-        case = task.get("case")
-        if (
-            not isinstance(case, str)
-            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", case) is None
-        ):
-            raise ValueError("RoboUniverse task requires a published case ID")
-        seed = task.get("seed")
-        if seed is not None and (type(seed) is not int or seed < 0):
-            raise ValueError("RoboUniverse seed must be a nonnegative integer")
-        if type(max_episode_steps) is not int or max_episode_steps <= 0:
-            raise ValueError(
-                "RoboUniverse max_episode_steps must be a positive integer"
-            )
+        episode = _episode_parameters(task, max_episode_steps)
         upstream = Path(rlinf_root).expanduser().resolve()
         bridge = upstream / "rlinf" / "envs" / "sim" / "robouniverse"
         if (
@@ -150,9 +168,6 @@ class RoboUniverseSession:
         )
         if scratch is not None:
             scratch.mkdir(parents=True, exist_ok=True)
-        self._limit = max_episode_steps
-        self._verdict: str | None = None
-        self._grading_error: RoboUniverseGradingError | None = None
         self._connection: socket.socket | None = None
         self._process: subprocess.Popen[bytes] | None = None
         self._directory = tempfile.TemporaryDirectory(
@@ -184,10 +199,7 @@ class RoboUniverseSession:
             opened = self._request(
                 "open",
                 {
-                    "case": case,
-                    "seed": seed,
-                    "robot": task.get("robot"),
-                    "max_episode_steps": max_episode_steps,
+                    **episode,
                     "data_root": str(Path(data_root).expanduser().resolve()),
                     "rlinf_root": str(upstream),
                     "work_dir": str(work_dir),
@@ -195,14 +207,43 @@ class RoboUniverseSession:
                 },
                 timeout=_STARTUP_TIMEOUT_S,
             )
-            self._metadata = opened["metadata"]
-            self._instruction = opened["instruction"]
-            self._observation = opened["observation"]
-            self._lower = np.asarray(self._metadata["action_lower"], dtype=np.float64)
-            self._upper = np.asarray(self._metadata["action_upper"], dtype=np.float64)
+            self._set_episode(opened)
         except BaseException:
             self.close()
             raise
+
+    def _set_episode(self, opened: dict[str, Any]) -> None:
+        self._metadata = opened["metadata"]
+        self._instruction = opened["instruction"]
+        self._observation = opened["observation"]
+        self._limit = self._metadata["max_episode_steps"]
+        self._lower = np.asarray(self._metadata["action_lower"], dtype=np.float64)
+        self._upper = np.asarray(self._metadata["action_upper"], dtype=np.float64)
+        self._verdict: str | None = None
+        self._grading_error: RoboUniverseGradingError | None = None
+
+    @property
+    def reusable_case(self) -> str | None:
+        """Identify the loaded case while the native process can accept a reset."""
+        if (
+            self._connection is None
+            or self._process is None
+            or self._process.poll() is not None
+        ):
+            return None
+        return self._metadata["case"]
+
+    def reopen(self, task: dict[str, Any], max_episode_steps: int) -> None:
+        """Reset a loaded case and start a fresh episode in the same process."""
+        episode = _episode_parameters(task, max_episode_steps)
+        if episode["case"] != self._metadata["case"]:
+            raise ValueError("A RoboUniverse process can only reset its loaded case")
+        if episode["robot"] not in (None, self._metadata["robot"]):
+            raise ValueError(
+                f"Case {episode['case']!r} belongs to {self._metadata['robot']!r}"
+            )
+        opened = self._request("reset", episode, timeout=_STARTUP_TIMEOUT_S)
+        self._set_episode(opened)
 
     def _request(
         self,
@@ -226,7 +267,7 @@ class RoboUniverseSession:
         error = reply.get("error")
         if error:
             error_type, message = error
-            if operation == "open" and error_type == "ValueError":
+            if operation in ("open", "reset") and error_type == "ValueError":
                 raise ValueError(message)
             if operation == "finish":
                 raise RoboUniverseGradingError(f"{error_type}: {message}")
@@ -350,18 +391,18 @@ def _public_observation(
 
 
 def _official_verdict(backend: Any, spec: dict[str, Any], work_dir: Path) -> str:
-    evidence = work_dir / "evidence"
-    evidence.mkdir()
-    exported = backend.export_evidence(evidence)
-    if not exported or not exported.get("files"):
-        raise ValueError("RoboUniverse export_evidence returned no files")
-    evaluate = _workspace_entrypoint(spec["evaluator_entrypoint"])
-    verdict = evaluate(run_dir=evidence).get("verdict")
-    if verdict not in _VERDICTS:
-        raise ValueError(
-            f"RoboUniverse verifier returned an invalid verdict {verdict!r}"
-        )
-    return verdict
+    with tempfile.TemporaryDirectory(prefix="evidence-", dir=work_dir) as path:
+        evidence = Path(path)
+        exported = backend.export_evidence(evidence)
+        if not exported or not exported.get("files"):
+            raise ValueError("RoboUniverse export_evidence returned no files")
+        evaluate = _workspace_entrypoint(spec["evaluator_entrypoint"])
+        verdict = evaluate(run_dir=evidence).get("verdict")
+        if verdict not in _VERDICTS:
+            raise ValueError(
+                f"RoboUniverse verifier returned an invalid verdict {verdict!r}"
+            )
+        return verdict
 
 
 def _load_upstream_data_module(directory: Path, name: str) -> ModuleType:
@@ -379,6 +420,16 @@ def _load_upstream_data_module(directory: Path, name: str) -> ModuleType:
     sys.modules[qualified_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _episode_seed(spec: dict[str, Any], request: dict[str, Any]) -> int:
+    seeds = spec["reset"]["supported_seeds"]
+    seed = seeds[0] if request["seed"] is None else request["seed"]
+    if seed not in seeds:
+        raise ValueError(
+            f"Case {request['case']!r} does not support seed {seed}. Supported seeds {seeds}"
+        )
+    return seed
 
 
 def _load_task(
@@ -407,12 +458,7 @@ def _load_task(
         raise ValueError(
             f"Unsupported RoboUniverse delivery API {spec.get('delivery_api')!r}"
         )
-    seeds = spec["reset"]["supported_seeds"]
-    seed = seeds[0] if request["seed"] is None else request["seed"]
-    if seed not in seeds:
-        raise ValueError(
-            f"Case {record.case!r} does not support seed {seed}. Supported seeds {seeds}"
-        )
+    seed = _episode_seed(spec, request)
 
     action = spec["action"]
     if action["kind"] != "joint_position_target":
@@ -448,6 +494,8 @@ def _load_task(
         "case": record.case,
         "seed": seed,
         "max_episode_steps": request["max_episode_steps"],
+        "control_space": request["control_space"],
+        "archive_sha256": record.sha256,
         "joint_names": names,
         "joint_units": units,
         "action_lower": lower.tolist(),
@@ -457,6 +505,12 @@ def _load_task(
             workspace, {role: cameras[role] for role in _CAMERA_ROLES}
         ),
     }
+    piper_urdf = (
+        runtime
+        / "models/agilex/piper_isaac_sim/piper_description/urdf/piper_description_v100_camera.urdf"
+    )
+    if record.robot == "agilex" and piper_urdf.is_file():
+        metadata["piper_urdf"] = str(piper_urdf)
     sys.path.insert(0, str(workspace))
     os.chdir(workspace)
     (workspace / "output").mkdir(exist_ok=True)
@@ -470,6 +524,67 @@ def _load_task(
         spec,
         {"metadata": metadata, "instruction": task.instruction},
     )
+
+
+def _robot_mounts(robot: str) -> dict[str, Any]:
+    """Read rigid robot links from the live USD stage after a reset."""
+    usd = sys.modules.get("omni.usd")
+    if usd is None or (stage := usd.get_context().get_stage()) is None:
+        return {}
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    joint_name, base_name, tip_name = (
+        ("panda_joint1", "panda_link0", "panda_hand")
+        if robot == "franka"
+        else ("joint1", "arm_base", "link6")
+    )
+    expected = {"arm"} if robot == "franka" else {"left", "right"}
+    stage_scale = UsdGeom.GetStageMetersPerUnit(stage)
+
+    def pose(prim):
+        xform = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(
+            Usd.TimeCode.Default()
+        )
+        rotation = np.asarray(xform)[:3, :3]
+        if not np.allclose(
+            rotation @ rotation.T, np.eye(3), atol=1e-5
+        ) or not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-5):
+            raise ValueError("Robot link frame is not a rigid world transform")
+        quat = xform.ExtractRotationQuat()
+        return (
+            [float(v) * stage_scale for v in xform.ExtractTranslation()],
+            [float(quat.GetReal()), *(float(v) for v in quat.GetImaginary())],
+        )
+
+    mounts = {}
+    for prim in stage.Traverse():
+        if prim.GetName() != joint_name or not prim.IsA(UsdPhysics.RevoluteJoint):
+            continue
+        targets = UsdPhysics.RevoluteJoint(prim).GetBody0Rel().GetTargets()
+        if len(targets) != 1:
+            continue
+        base = stage.GetPrimAtPath(targets[0])
+        if base.GetName() != base_name:
+            continue
+        key = "arm"
+        if robot == "agilex":
+            path = str(base.GetPath()).lower()
+            sides = [side for side in expected if side in path]
+            if len(sides) != 1:
+                continue
+            key = sides[0]
+        tips = [p for p in Usd.PrimRange(base.GetParent()) if p.GetName() == tip_name]
+        if len(tips) != 1 or key in mounts:
+            return {}
+        base_pos, base_quat = pose(base)
+        tip_pos, tip_quat = pose(tips[0])
+        mounts[key] = {
+            "mount_xyz_m": base_pos,
+            "mount_quat_wxyz": base_quat,
+            "tip_xyz_m": tip_pos,
+            "tip_quat_wxyz": tip_quat,
+        }
+    return mounts if set(mounts) == expected else {}
 
 
 def _watch_for_disconnect(connection: socket.socket) -> None:
@@ -493,15 +608,39 @@ def _serve(connection: socket.socket) -> None:
         backend, cameras, spec, opened = _load_task(request)
         metadata = opened["metadata"]
         joint_count = len(metadata["joint_names"])
-        state = backend.reset(seed=metadata["seed"])
+
+        def reset_episode(episode: dict[str, Any]) -> dict[str, Any]:
+            current = {
+                **metadata,
+                "seed": _episode_seed(spec, episode),
+                "max_episode_steps": episode["max_episode_steps"],
+                "control_space": episode["control_space"],
+            }
+            state = backend.reset(seed=current["seed"])
+            if current["control_space"] != "joints":
+                try:
+                    current["robot_mounts"] = _robot_mounts(current["robot"])
+                except (RuntimeError, ValueError):
+                    current["robot_mounts"] = {}
+            return {
+                **opened,
+                "metadata": current,
+                "observation": _public_observation(state, cameras, joint_count, 0),
+            }
+
         step = 0
-        opened["observation"] = _public_observation(state, cameras, joint_count, step)
-        _send(connection, {"result": opened})
+        _send(connection, {"result": reset_episode(request)})
         finished = False
         while True:
             operation, value = _receive(connection)
             if operation == "close":
                 return
+            if operation == "reset":
+                result = reset_episode(value)
+                step = 0
+                finished = False
+                _send(connection, {"result": result})
+                continue
             if finished:
                 raise RuntimeError("RoboUniverse episode has finished")
             if operation == "step":

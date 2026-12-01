@@ -204,6 +204,7 @@ class _WorkerSessionHost:
         from robots.rl.toolkit import RLToolkit, openai_tool_schemas, render_prompts
 
         task = dict(req["task"])
+        task["_require_reuse"] = req.get("require_reuse") is True
         max_episode_steps = int(req.get("max_episode_steps", 10000))
         max_actions = int(req.get("max_actions_per_call", 3))
         raw_image_size = req.get("image_size")
@@ -338,7 +339,17 @@ class _WorkerSessionHost:
                 torch.cuda.empty_cache()
         except Exception:
             pass
-        return {"closed": True}
+        result: dict[str, Any] = {"closed": True}
+        if case := self._backend.retained_case:
+            result["retained_case"] = case
+        return result
+
+    def evict_idle(self) -> dict[str, Any]:
+        """Release cached simulator memory for an idle worker."""
+        if self._toolkit is not None or self._env is not None:
+            raise RuntimeError("Only an idle worker can evict its runtime")
+        self._backend.evict_idle()
+        return {"evicted": True}
 
     def shutdown(self) -> None:
         """Close the session and release process-owned simulators."""
@@ -384,6 +395,8 @@ def _run_worker(args: argparse.Namespace) -> None:
                     result = host.execute(cmd)
                 elif op == "close":
                     result = host.close()
+                elif op == "evict_idle":
+                    result = host.evict_idle()
                 else:
                     raise ValueError(f"Unknown worker op: {op}")
                 _send_msg(sock, {"ok": True, "result": result})

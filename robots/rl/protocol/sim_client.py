@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import random
 from typing import Any
 
@@ -160,6 +161,35 @@ class SimPoolClient:
             raise SimPoolClientError(
                 f"SimPoolServer execute failed ({name}): {exc}",
                 kind="tool_infrastructure",
+            ) from exc
+
+    async def finalize_episode(
+        self, endpoint: str, session_id: str
+    ) -> tuple[str, int, bool]:
+        """Collect the case verifier's verdict, control steps, and truncation flag."""
+        try:
+            receipt, _ = await self.execute(
+                endpoint, session_id, "finish", {}, finalize=True
+            )
+            if error := receipt.get("infrastructure_error"):
+                raise ValueError(f"Verifier reported an infrastructure error: {error}")
+            terminal = json.loads(receipt["text"])
+            verdict = terminal["verdict"]
+            steps = terminal["env_steps"]
+            truncated = receipt["truncated"]
+            if (
+                receipt.get("done") is not True
+                or verdict not in {"success", "failure", "inconclusive"}
+                or receipt.get("success") is not (verdict == "success")
+                or type(steps) is not int
+                or steps < 0
+                or not isinstance(truncated, bool)
+            ):
+                raise ValueError("Expected a valid native terminal verdict")
+            return verdict, steps, truncated
+        except (SimPoolClientError, ValueError, TypeError, KeyError) as exc:
+            raise SimPoolClientError(
+                f"Final verification failed: {exc}", kind="verify"
             ) from exc
 
     async def close_session(self, endpoint: str, session_id: str) -> None:

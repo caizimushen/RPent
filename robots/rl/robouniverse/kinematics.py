@@ -35,6 +35,8 @@ _JOINT_COUNTS = {"franka": 7, "agilex": 6}
 _TRANSLATION_TOLERANCE_M = 0.005
 _ROTATION_TOLERANCE_RAD = 0.05
 _ROTATION_WEIGHT_M_PER_RAD = 0.15
+_MODELS = Path(__file__).with_name("models")
+_FRANKA_TCP_QUAT = [2**-0.5, 0.0, 0.0, 2**-0.5]
 
 
 @dataclass(frozen=True)
@@ -253,6 +255,49 @@ def _mounting_frame(arms: dict[str, _Arm], forward_in_world: Any) -> Coordinates
     return Coordinates(origin, basis, tcp="calibrated_grasp_tcp")
 
 
+def _default_config(meta: Mapping[str, Any], mounts: Mapping[str, Any]) -> dict:
+    robot = meta["robot"]
+    definitions = {}
+    native_indices = {name: index for index, name in enumerate(meta["joint_names"])}
+    for arm in _ARM_NAMES[robot]:
+        if robot == "franka":
+            urdf = _MODELS / "panda_arm.urdf"
+            base, tip = "panda_link0", "panda_hand"
+            joints = [f"panda_joint{i}" for i in range(1, 8)]
+            fingers = ["panda_finger_joint1", "panda_finger_joint2"]
+            offset, rotation = [-2e-6, 0.0, 0.103136], _FRANKA_TCP_QUAT
+        else:
+            urdf = Path(meta["piper_urdf"])
+            base, tip = "arm_base", "link6"
+            joints = [f"{arm}_joint{i}" for i in range(1, 7)]
+            fingers = [f"{arm}_joint7", f"{arm}_joint8"]
+            offset, rotation = [0.0, 0.0, 0.18], [1, 0, 0, 0]
+        open_targets = []
+        for finger in fingers:
+            i = native_indices[finger]
+            lower, upper = meta["action_lower"][i], meta["action_upper"][i]
+            if (lower == 0.0) == (upper == 0.0):
+                raise ValueError(
+                    "Default gripper mapping requires zero to be one end of each finger range"
+                )
+            open_targets.append(upper if lower == 0.0 else lower)
+        definitions[arm] = {
+            "urdf": str(urdf),
+            "base_link": base,
+            "tip_link": tip,
+            "joint_names": joints,
+            "tcp_xyz_m": offset,
+            "tcp_quat_wxyz": rotation,
+            **mounts[arm],
+            "gripper": {
+                "joint_names": fingers,
+                "closed": [0.0, 0.0],
+                "open": open_targets,
+            },
+        }
+    return {"case": meta["case"], "frame": "world", "arms": definitions}
+
+
 @dataclass(frozen=True)
 class RoboUniverseKinematics:
     """Convert general-frame TCP targets to native joint position commands."""
@@ -330,12 +375,63 @@ class RoboUniverseKinematics:
         ]
         if sorted(mapped) != list(range(count)):
             raise ValueError("Calibration must map every native joint exactly once")
-        return cls(
-            _mounting_frame(models, calibration.get("forward_in_world")),
-            models,
-            lower,
-            upper,
+        if calibration.get("frame") == "world":
+            frame = Coordinates(np.zeros(3), np.eye(3), tcp="calibrated_grasp_tcp")
+        else:
+            frame = _mounting_frame(models, calibration.get("forward_in_world"))
+        return cls(frame, models, lower, upper)
+
+    @classmethod
+    def from_default(
+        cls, meta: Mapping[str, Any], joint_position: Sequence[float]
+    ) -> RoboUniverseKinematics | None:
+        """Resolve a world-frame profile from a measured or archive-pinned mount."""
+        pinned = json.loads(
+            (_MODELS / "default_mounts.json").read_text(encoding="utf-8")
         )
+        case = pinned.get(meta["case"])
+        candidates = [(meta.get("robot_mounts"), True)]
+        if case and meta.get("archive_sha256") == case["archive_sha256"]:
+            candidates.append((case["arms"], False))
+        for mounts, measured in candidates:
+            if not mounts:
+                continue
+            try:
+                config = _default_config(meta, mounts)
+                model = cls.from_config(config, meta)
+                if measured:
+                    model._check_tip_frames(mounts, joint_position)
+                return model
+            except (KeyError, ValueError):
+                continue
+        return None
+
+    def _check_tip_frames(
+        self, mounts: Mapping[str, Any], joint_position: Sequence[float]
+    ) -> None:
+        q = _vector(joint_position, len(self._lower), "measured joint positions")
+        for arm, model in self._models.items():
+            tcp, grasp_rotation = model.fk(q[model.indices])
+            tip_rotation = grasp_rotation * model.tcp_rotation.inv()
+            tip = tcp - tip_rotation.apply(model.tcp_offset)
+            measured = mounts[arm]
+            error = PoseResidual(
+                float(
+                    np.linalg.norm(
+                        tip - _vector(measured["tip_xyz_m"], 3, "native tip")
+                    )
+                ),
+                float(
+                    (
+                        tip_rotation.inv()
+                        * _rotation(measured["tip_quat_wxyz"], "native tip rotation")
+                    ).magnitude()
+                ),
+            )
+            if not error.within_tolerance:
+                raise ValueError(
+                    f"Native {arm} tool frame disagrees with the default URDF"
+                )
 
     @property
     def arms(self) -> tuple[str, ...]:

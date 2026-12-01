@@ -31,6 +31,7 @@ class SimPoolCapacityError(RuntimeError):
 
 
 _OOM_ERROR_TOKENS = (
+    "retained simulator process exited before reuse",
     "out of memory",
     "outofmemoryerror",
     "cublas_status_alloc_failed",

@@ -82,6 +82,7 @@ class RecordedPerception:
     display_size: int | None = None
     defer_unrecorded_capture = False
     native_joint_actions = False
+    rgb_only_segmentation = False
     coordinates: geometry.Coordinates
 
     def coordinate_description(self) -> dict[str, Any]:
@@ -424,7 +425,8 @@ class RecordedPerception:
                 return _error("point outside the image", **metadata)
             point = map_pixel(point, displayed, native_shape)
         world = cap.world
-        if world.shape != (*native_shape, 3):
+        rgb_only = self.rgb_only_segmentation and world.size == 0
+        if not rgb_only and world.shape != (*native_shape, 3):
             raise ValueError("recorded image and depth dimensions differ")
         try:
             segmentation = self._sam3.segment(
@@ -474,15 +476,18 @@ class RecordedPerception:
         data["box"] = (
             None if native_box is None else map_box(native_box, native_shape, displayed)
         )
-        points, center = self._surface_sample(world[mask])
-        surface = geometry.surface_geometry(points, center=center)
-        if surface is None:
-            data.update(
-                dict.fromkeys(("world_xyz", "top_z_m", "size_xyz_m", "axis_yaw")),
-                geometry_unavailable="insufficient depth points",
-            )
+        if rgb_only:
+            data["geometry_unavailable"] = "RGB-only observation"
         else:
-            data.update(surface)
+            points, center = self._surface_sample(world[mask])
+            surface = geometry.surface_geometry(points, center=center)
+            if surface is None:
+                data.update(
+                    dict.fromkeys(("world_xyz", "top_z_m", "size_xyz_m", "axis_yaw")),
+                    geometry_unavailable="insufficient depth points",
+                )
+            else:
+                data.update(surface)
         if self.record_artifacts:
             self._save_artifact(
                 f"{mask_id}.png", _overlay(cap.annotated_rgb, mask), index

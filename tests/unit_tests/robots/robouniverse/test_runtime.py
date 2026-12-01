@@ -95,6 +95,7 @@ class Backend:
             Path(marker).write_text(str(child.pid))
 
     def reset(self, *, seed):
+        self.steps = 0
         self.q = np.full(9, seed, dtype=np.float64)
         return self._observe()
 
@@ -342,3 +343,28 @@ def test_close_releases_only_owned_scratch_and_preserves_output(
         session.close()
     assert not list(scratch.iterdir())
     assert len(list(output.glob("*.log"))) == 1
+
+
+def test_reopen_resets_motion_and_verifier_in_the_same_process(
+    episode_files: dict,
+) -> None:
+    with_case = {"case": "sample"}
+    session = RoboUniverseSession(with_case, 2, **episode_files["runtime"])
+    try:
+        pid = session._process.pid
+        session.step_joints(np.zeros(9))
+        assert session.finish() == {"verdict": "success"}
+        assert session.reusable_case == "sample"
+        session.reopen({**with_case, "seed": 7}, 1)
+        assert session._process.pid == pid
+        assert session.get_env_meta()["seed"] == 7
+        assert session.get_env_meta()["max_episode_steps"] == 1
+        assert session.get_obs()["step"] == 0
+        np.testing.assert_array_equal(
+            session.get_obs()["joint_position"], np.full(9, 7)
+        )
+        assert session.finish() == {"verdict": "inconclusive"}
+        assert episode_files["grading_log"].read_text() == "grader\ngrader\n"
+    finally:
+        session.close()
+    assert session.reusable_case is None

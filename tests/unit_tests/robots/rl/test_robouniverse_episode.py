@@ -15,6 +15,7 @@
 """Exercise the RPent episode/tool contract for RoboUniverse."""
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -78,9 +79,10 @@ class FakeRoboUniverse:
         self.closed = True
 
 
-def _host(env, *, budget=20, **task_options):
+def _host(env, *, budget=20, sam3=None, **task_options):
     host = _WorkerSessionHost("robouniverse", None, 120.0, None, None, None)
     host._build_env = lambda *args, **kwargs: env
+    host._get_sam3 = lambda: sam3
     opened = host.open(
         {
             "task": {"case": "fixture", "seed": 0, **task_options},
@@ -97,6 +99,28 @@ def _call(host, name, **arguments):
 
 def _action(joints, value=0.0):
     return {"action": "set_joint_positions", "positions": [value] * joints}
+
+
+def test_rgb_segmentation_returns_pixels_without_fabricating_depth():
+    mask = np.zeros((24, 32), dtype=bool)
+    mask[2:12, 4:20] = True
+    segmentation = SimpleNamespace(found=True, mask=mask, box=None)
+    host, opened = _host(
+        FakeRoboUniverse(), sam3=SimpleNamespace(segment=lambda *a, **kw: segmentation)
+    )
+    try:
+        names = {item["function"]["name"] for item in opened["tools"]}
+        assert "segment" in names and "back_project" not in names
+        reply = json.loads(
+            _call(host, "segment", camera="external", prompt="cup")["text"]
+        )
+        assert reply["box"] == [1, 2, 6, 10]
+        assert (
+            reply["mask_id"] and reply["geometry_unavailable"] == "RGB-only observation"
+        )
+        assert "world_xyz" not in reply
+    finally:
+        host.shutdown()
 
 
 @pytest.mark.parametrize("robot,joints", [("franka", 9), ("agilex", 16)])
@@ -307,6 +331,47 @@ def test_invalid_native_observation_fences_off_later_actions_and_scoring():
         host.close()
 
 
+@pytest.mark.parametrize("same_case", [False, True])
+def test_pool_reuses_or_evicts_retained_vram_at_admission(same_case):
+    import asyncio
+
+    from robots.rl.server import SimPoolManager, _WorkerHandle
+
+    async def scenario():
+        free = {1: 1024.0}
+        pool = SimPoolManager(
+            environment="robouniverse",
+            gpus=[1],
+            num_workers=1,
+            sim_python="python",
+            sam3_endpoint=None,
+            vram_provider=lambda: free.copy(),
+            open_vram_wait_timeout_s=0.0,
+        )
+        worker = _WorkerHandle(0, 1, SimpleNamespace(poll=lambda: None), None, None)
+        worker.retained_case = "cached"
+        evictions = []
+
+        async def request(payload):
+            evictions.append(payload["op"])
+            free[1] = 12288.0
+            return {"evicted": True}
+
+        worker.rpc = request
+        pool._idle.put_nowait(worker)
+        try:
+            chosen, reservation = await pool._acquire_idle_worker(
+                preferred_case="cached" if same_case else "new"
+            )
+            assert chosen is worker
+            assert (reservation is None) == same_case
+            assert evictions == ([] if same_case else ["evict_idle"])
+        finally:
+            await pool.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_healthy_robo_pool_worker_finalizes_before_recycling():
     import asyncio
     from types import SimpleNamespace
@@ -327,6 +392,7 @@ def test_healthy_robo_pool_worker_finalizes_before_recycling():
 
         async def request(data):
             events.append(data["op"])
+            return {"closed": True}
 
         async def replace(handle):
             assert handle is worker
@@ -384,7 +450,7 @@ def test_cartesian_gripper_holds_other_joints_at_the_native_limit(monkeypatch):
     monkeypatch.setattr(
         RoboUniverseRLPrimitives,
         "_load_calibration",
-        staticmethod(lambda meta: Calibration()),
+        staticmethod(lambda _meta, _joints: Calibration()),
     )
     env = FakeRoboUniverse()
     env.q[-1] = 1.0000001

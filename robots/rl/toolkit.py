@@ -457,8 +457,18 @@ def episode_tools(
         _input_schema=schema,
         description=batch.description.replace("1..K", f"1..{max_actions}"),
     )
+    segment = owner.segment
+    if primitives_cls.rgb_only_segmentation:
+        segment = replace(
+            segment,
+            description=(
+                "Segment one object in a recorded RGB view. Provide one object description "
+                "or one [row, col] point with its observation step. Returns a mask_id and "
+                "box [row_min, col_min, row_max, col_max] in image pixels."
+            ),
+        )
     perception_tools = zip(
-        (owner.view_env, owner.segment, owner.back_project), camera_groups, strict=True
+        (owner.view_env, segment, owner.back_project), camera_groups, strict=True
     )
     declarations = [(decl, cameras) for decl, cameras in perception_tools if cameras]
     action_owner = primitives_cls if perception is None else perception

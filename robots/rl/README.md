@@ -103,9 +103,9 @@ When running large-model (e.g., 27B) multi-node collocated async GRPO (6 RL node
 
 #### RoboUniverse
 
-Use RoboUniverse as an experimental offline evaluation backend. Standard cases
-use native joint targets and a final verifier. RLinf multi-environment training
-requires a client that collects this terminal verdict.
+RoboUniverse supports Harness v2 evaluation and mixed-environment RLinf rollouts
+with a final verifier. The training client collects that verifier's verdict when
+the model or a budget ends an episode.
 
 Install [the simulator dependencies](../../requirements/rl-robouniverse.txt)
 in the Isaac Sim 5.1 interpreter. Set `ROBOUNIVERSE_RLINF_ROOT` to the RLinf
@@ -115,10 +115,11 @@ Set `ROBOUNIVERSE_SIM_PYTHON` to the simulator interpreter,
 `ROBOUNIVERSE_DATA_ROOT` to the published catalog and case archives, and
 `RPENT_ROBOUNIVERSE_ASSET_CACHE` to reuse downloaded assets.
 
-Each episode starts a fresh Isaac Sim process. The pool defaults to a
-10 GiB free VRAM threshold and an 8 GiB opening reservation per episode.
-Adjust these settings with `--min-free-vram-gb` and `--open-est-vram-gb`
-after measuring the target GPU and task mix.
+Set `task.reuse_runtime=true` to keep an Isaac Sim process for the next
+episode of the same case. Native reset clears the scene, action counters and
+verifier result. Artifact-recording episodes use isolated processes. The pool
+prefers a matching idle process and evicts an idle runtime when a fresh opening
+needs its GPU memory. Cold openings default to 10 GiB free and an 8 GiB reservation.
 
 ```bash
 python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
@@ -126,12 +127,18 @@ python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
 ```
 
 Open a case with `"task":{"environment":"robouniverse","case":"000350_drawer_slide","seed":0}`.
-The opening observation supplies the external and wrist RGB images and
-the measured joint positions. The case's joint names, units, and limits
-define the native target vector. Use `view_env` and post-action views for
-RGB observations. The shared `segment` and `back_project` tools require
-aligned depth. Set `ROBOUNIVERSE_KINEMATICS_DIR` to load operator-supplied
-Cartesian calibration for matching cases.
+The opening observation supplies the external and wrist RGB images and measured
+joint positions. When the robot mount is calibrated, the default tools are
+`move_to` and `set_gripper`, with TCP positions in world-frame centimetres.
+RPent checks live USD link poses against its Franka chain or the case's
+materialized AgileX URDF. For cases that hide the live stage, built-in mounts
+apply to matching archive digests. Use `ROBOUNIVERSE_KINEMATICS_DIR/<case>.json`
+to supply calibration for additional cases.
+
+Use `task.control_space=cartesian` to require calibrated control for training.
+The default `auto` uses native joints when calibration is unavailable. Use
+`task.control_space=joints` to replay raw joint targets. With SAM3 configured,
+`segment` returns a 2D mask ID and image-space box. Back-projection requires RGB-D.
 
 In joint mode, `task.joint_target_ticks` defaults to `1`. Set it to `4` to
 hold each target for up to four control ticks and stop early when every

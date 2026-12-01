@@ -113,27 +113,9 @@ async def _collect_native_verdict(
 ) -> tuple[str, int, bool]:
     """Read the native verdict, grading the current state if it is still active."""
     try:
-        receipt, _ = await sim_client.execute(sim_url, sid, "finish", {}, finalize=True)
-        if error := receipt.get("infrastructure_error"):
-            raise ValueError(f"Verifier reported an infrastructure error: {error}")
-        terminal = json.loads(receipt["text"])
-        verdict = terminal["verdict"]
-        steps = terminal["env_steps"]
-        truncated = receipt["truncated"]
-        if (
-            receipt.get("done") is not True
-            or verdict not in {"success", "failure", "inconclusive"}
-            or receipt.get("success") is not (verdict == "success")
-            or type(steps) is not int
-            or steps < 0
-            or not isinstance(truncated, bool)
-        ):
-            raise ValueError("Expected a valid native terminal verdict")
-        return verdict, steps, truncated
-    except (SimPoolClientError, ValueError, TypeError, KeyError) as exc:
-        raise InfraEpisodeError(
-            f"Final verification failed: {exc}", kind="verify"
-        ) from exc
+        return await sim_client.finalize_episode(sim_url, sid)
+    except SimPoolClientError as exc:
+        raise InfraEpisodeError(str(exc), kind=exc.kind) from exc
 
 
 async def run_episode(

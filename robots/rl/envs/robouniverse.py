@@ -78,6 +78,7 @@ class RoboUniverseRLPrimitives(RecordedPerception):
 
     cameras = CAMERAS["robouniverse"]
     native_joint_actions = True
+    rgb_only_segmentation = True
 
     @staticmethod
     def render_system_prompt(variables: Mapping[str, object]) -> str:
@@ -160,7 +161,12 @@ class RoboUniverseRLPrimitives(RecordedPerception):
             )
         else:
             batch = ActionBatch(toolkit).execute_actions
-        return batch, (cls.cameras, (), ())
+        segmentation_cameras = (
+            cls.cameras
+            if perception is not None and perception._sam3 is not None
+            else ()
+        )
+        return batch, (cls.cameras, segmentation_cameras, ())
 
     def __init__(
         self,
@@ -219,12 +225,12 @@ class RoboUniverseRLPrimitives(RecordedPerception):
             self._joint_tolerances = np.asarray(
                 [tolerances[unit] for unit in self._joint_units]
             )
-        self.kinematics = self._load_calibration(meta)
+        self._obs = env.get_obs()
+        self._accept_observation(self._obs, expected_step=0)
+        self.kinematics = self._load_calibration(meta, self._q)
         self.native_joint_actions = self.kinematics is None
         if self.kinematics is not None:
             self.coordinates = self.kinematics.frame
-        self._obs = env.get_obs()
-        self._accept_observation(self._obs, expected_step=0)
         self._verdict: str | None = None
         self._truncated = False
         self._save_artifact(
@@ -238,19 +244,27 @@ class RoboUniverseRLPrimitives(RecordedPerception):
         )
 
     @staticmethod
-    def _load_calibration(meta: dict[str, Any]):
-        directory = os.environ.get("ROBOUNIVERSE_KINEMATICS_DIR")
-        if not directory:
-            return None
-        case = meta["case"]
-        if not case or Path(case).name != case or case in {".", ".."}:
-            raise ValueError("Invalid RoboUniverse case ID for calibration")
-        path = Path(directory) / f"{case}.json"
-        if not path.is_file():
+    def _load_calibration(meta: dict[str, Any], joints: np.ndarray):
+        control_space = meta.get("control_space", "auto")
+        if control_space == "joints":
             return None
         from robots.rl.robouniverse.kinematics import RoboUniverseKinematics
 
-        return RoboUniverseKinematics.from_config(path, meta)
+        directory = os.environ.get("ROBOUNIVERSE_KINEMATICS_DIR")
+        case = meta["case"]
+        if directory:
+            if not case or Path(case).name != case or case in {".", ".."}:
+                raise ValueError("Invalid RoboUniverse case ID for calibration")
+            path = Path(directory) / f"{case}.json"
+            if path.is_file():
+                return RoboUniverseKinematics.from_config(path, meta)
+        calibration = RoboUniverseKinematics.from_default(meta, joints)
+        if calibration is None and control_space == "cartesian":
+            raise ValueError(
+                f"Case {case!r} needs verified Cartesian calibration. "
+                "Provide an override in ROBOUNIVERSE_KINEMATICS_DIR."
+            )
+        return calibration
 
     @property
     def joint_count(self) -> int:
