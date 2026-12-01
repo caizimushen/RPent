@@ -107,7 +107,9 @@ def test_validate_rejects_nan_and_short_box() -> None:
     assert err_kind == "tool_arguments"
     assert args is None
     assert should_retry is True
-    assert "4 elements" in (err_msg or "")
+    assert err_msg is not None
+    assert "[row_min, col_min, row_max, col_max]" in err_msg
+    assert "No tool executed." in err_msg
 
     err_kind2, _, _, _ = conv.validate_or_retry(
         [{"id": "call_1_0", "name": "back_project", "arguments": '{"box": [NaN, 0, 10, 10]}'}]

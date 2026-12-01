@@ -40,10 +40,11 @@ from robots.rl.toolkit import RLToolkit
 
 
 @pytest.fixture
-def local_env():
+def local_env(request):
     pytest.importorskip("metaworld")
     pytest.importorskip("mujoco")
-    instance = LocalMetaWorldEnv("pick-place-v3", 49)
+    kwargs = {"max_episode_steps": request.param} if hasattr(request, "param") else {}
+    instance = LocalMetaWorldEnv("pick-place-v3", 49, **kwargs)
     try:
         yield instance
     finally:
@@ -156,39 +157,36 @@ def test_last_native_step(scene, monkeypatch, success, native_term):
     assert not scene.advance(np.zeros(3))
 
 
-def test_batch_stops_mid_second_item_at_500():
-    local_env = LocalMetaWorldEnv("pick-place-v3", 49, max_episode_steps=500)
-    try:
-        scene = local_env.scene
-        tk = RLToolkit(
-            runtime_kwargs={"env": local_env, "sam3_client": None},
-            environment="metaworld",
-            record_artifacts=False,
-        )
-        scene.env.curr_path_length = 499
-        target = (np.asarray(tk._robot_state()["pose"]["xyz"]) + [0, 0, 0.10]) * 100
-        res = tk.execute_tool(
-            "execute_actions",
-            {
-                "actions": [
-                    {"action": "set_gripper", "opening": 1},
-                    {"action": "move_to", "xyz": target.tolist()},
-                    {"action": "set_gripper", "opening": 0},
-                ]
-            },
-        )
-        assert res.data["executed_count"] == 2 and res.data["stopped_at"] == 1
-        assert res.data["stop_reason"] == "truncated"
-        assert "opening_error" in res.data["results"][0]
-        assert "finger_gap_cm" in res.data["final_state"]
-        res_text = json.dumps(res.data, ensure_ascii=False)
-        assert "000000" not in res_text and "999999" not in res_text
-        for forbidden in ("model_env_steps", "native_total_steps", "init_settle_steps"):
-            assert forbidden not in res.data["results"][0]
-            assert forbidden not in res.data["final_state"]
-        assert scene.env.curr_path_length == 500 and scene.grip_command == -1.0
-    finally:
-        local_env.close()
+@pytest.mark.parametrize("local_env", [500], indirect=True)
+def test_batch_stops_mid_second_item_at_500(local_env):
+    scene = local_env.scene
+    tk = RLToolkit(
+        runtime_kwargs={"env": local_env, "sam3_client": None},
+        environment="metaworld",
+        record_artifacts=False,
+    )
+    scene.env.curr_path_length = 499
+    target = (np.asarray(tk._robot_state()["pose"]["xyz"]) + [0, 0, 0.10]) * 100
+    res = tk.execute_tool(
+        "execute_actions",
+        {
+            "actions": [
+                {"action": "set_gripper", "opening": 1},
+                {"action": "move_to", "xyz": target.tolist()},
+                {"action": "set_gripper", "opening": 0},
+            ]
+        },
+    )
+    assert res.data["executed_count"] == 2 and res.data["stopped_at"] == 1
+    assert res.data["stop_reason"] == "truncated"
+    assert "opening_error" in res.data["results"][0]
+    assert "finger_gap_cm" in res.data["final_state"]
+    res_text = json.dumps(res.data, ensure_ascii=False)
+    assert "000000" not in res_text and "999999" not in res_text
+    for forbidden in ("model_env_steps", "native_total_steps", "init_settle_steps"):
+        assert forbidden not in res.data["results"][0]
+        assert forbidden not in res.data["final_state"]
+    assert scene.env.curr_path_length == 500 and scene.grip_command == -1.0
 
 
 def test_horizon_exceeds_native_500(local_env):

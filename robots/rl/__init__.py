@@ -14,7 +14,10 @@
 
 """Unified RL simulator interface, warm pool server, and standalone rollout."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from robots.rl.toolkit import RLToolkit, episode_tools, render_prompts
 
 __all__ = ["RLToolkit", "episode_tools", "render_prompts"]
 
