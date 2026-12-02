@@ -355,6 +355,7 @@ def facade(monkeypatch):
     def camera_for(slot, name):
         rgb = slot.task.obs["observation"][CAMERAS[name]]["rgb"]
         return SimpleNamespace(
+            take_picture=lambda: None,
             get_picture=lambda _: rgb / 255.0,
             get_intrinsic_matrix=lambda: np.eye(3),
             get_extrinsic_matrix=lambda: np.eye(4),
