@@ -78,7 +78,9 @@ class Sim2RealPerturbationConfig:
     @classmethod
     def real_robot_filter(cls) -> "Sim2RealPerturbationConfig":
         """Disable synthetic noise while keeping robust MAD/IQR + mask erosion active."""
-        return cls(enabled=False, robust_point_filter=True, mad_sigma=3.5, mask_erode_px=1)
+        return cls(
+            enabled=False, robust_point_filter=True, mad_sigma=3.5, mask_erode_px=1
+        )
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "Sim2RealPerturbationConfig":
@@ -169,9 +171,13 @@ class Sim2RealPerturber:
         self._cam_jitters: dict[str, np.ndarray] = {}
         # Episode-consistent photometric parameters.
         j = float(config.photometric_jitter)
-        self._brightness = float(self._ep_rng.uniform(1.0 - j, 1.0 + j)) if j > 0 else 1.0
+        self._brightness = (
+            float(self._ep_rng.uniform(1.0 - j, 1.0 + j)) if j > 0 else 1.0
+        )
         self._contrast = float(self._ep_rng.uniform(1.0 - j, 1.0 + j)) if j > 0 else 1.0
-        self._gamma = float(self._ep_rng.uniform(1.0 - 0.5 * j, 1.0 + 0.5 * j)) if j > 0 else 1.0
+        self._gamma = (
+            float(self._ep_rng.uniform(1.0 - 0.5 * j, 1.0 + 0.5 * j)) if j > 0 else 1.0
+        )
         self._channel_gain = (
             self._ep_rng.uniform(1.0 - 0.5 * j, 1.0 + 0.5 * j, size=(1, 1, 3))
             if j > 0
@@ -249,7 +255,9 @@ class Sim2RealPerturber:
         cam2world = _cam2world_from_calibration(calibration)
         if cam2world is None:
             # Fallback: isotropic Gaussian perturbation in world coordinates.
-            noise = rng.normal(0.0, cfg.depth_noise_a_m, size=pts.shape).astype(np.float32)
+            noise = rng.normal(0.0, cfg.depth_noise_a_m, size=pts.shape).astype(
+                np.float32
+            )
             pts[valid] += noise[valid]
             return pts
 
@@ -271,8 +279,10 @@ class Sim2RealPerturber:
             z_safe = np.where(valid, z, np.nan)
             gy = np.abs(np.diff(z_safe, axis=0, prepend=z_safe[:1, :]))
             gx = np.abs(np.diff(z_safe, axis=1, prepend=z_safe[:, :1]))
-            edge = np.isfinite(gy) & np.isfinite(gx) & (
-                np.maximum(gy, gx) >= cfg.edge_grad_thresh_m
+            edge = (
+                np.isfinite(gy)
+                & np.isfinite(gx)
+                & (np.maximum(gy, gx) >= cfg.edge_grad_thresh_m)
             )
             drop_edge = edge & (rng.random(z.shape) < cfg.edge_dropout_prob)
             valid &= ~drop_edge
@@ -288,14 +298,21 @@ class Sim2RealPerturber:
 
         # 4) Quadratic axial depth noise along optical rays.
         if cfg.depth_noise_a_m > 0 or cfg.depth_noise_b_m > 0:
-            sigma = cfg.depth_noise_a_m + cfg.depth_noise_b_m * (z ** 2)
+            sigma = cfg.depth_noise_a_m + cfg.depth_noise_b_m * (z**2)
             dz = rng.normal(0.0, 1.0, size=z.shape).astype(np.float32) * sigma
-            scale = np.where(valid & (z > 1e-4), np.maximum(0.05, (z + dz) / np.maximum(z, 1e-4)), 1.0)
+            scale = np.where(
+                valid & (z > 1e-4),
+                np.maximum(0.05, (z + dz) / np.maximum(z, 1e-4)),
+                1.0,
+            )
             cam_pts = cam_pts * scale[..., None]
 
         # 5) Per-episode hand-eye calibration residual jitter.
         jittered_c2w = (self._extrinsic_jitter(camera) @ cam2world).astype(np.float32)
-        out = np.einsum("ij,...j->...i", jittered_c2w[:3, :3], cam_pts) + jittered_c2w[:3, 3]
+        out = (
+            np.einsum("ij,...j->...i", jittered_c2w[:3, :3], cam_pts)
+            + jittered_c2w[:3, 3]
+        )
         out[~valid] = np.nan
         return out.astype(np.float32)
 
@@ -378,12 +395,16 @@ class Sim2RealPerturber:
         """Return a small 3D execution residual vector in metres (zeros when disabled)."""
         if not self.config.enabled or self.config.tcp_residual_m <= 0:
             return np.zeros(3, dtype=np.float64)
-        rng = np.random.default_rng(_seed_uint32(f"{self._episode_seed}:tcp:{step_idx}"))
+        rng = np.random.default_rng(
+            _seed_uint32(f"{self._episode_seed}:tcp:{step_idx}")
+        )
         lim = float(self.config.tcp_residual_m)
         return rng.uniform(-lim, lim, size=3)
 
     def should_inject_gripper_delay(self, step_idx: int) -> bool:
         if not self.config.enabled or self.config.gripper_contact_delay_prob <= 0:
             return False
-        rng = np.random.default_rng(_seed_uint32(f"{self._episode_seed}:grip:{step_idx}"))
+        rng = np.random.default_rng(
+            _seed_uint32(f"{self._episode_seed}:grip:{step_idx}")
+        )
         return bool(float(rng.random()) < self.config.gripper_contact_delay_prob)

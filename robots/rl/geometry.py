@@ -257,11 +257,13 @@ def camera_intrinsics_extrinsics(
         extrinsic = np.asarray(camera_meta["extrinsic_cam2world"], dtype=np.float64)
     elif "camera_to_world" in camera_meta:
         # USD (+X right, +Y up, -Z forward) -> OpenCV (+X right, +Y down, +Z forward)
-        extrinsic = np.asarray(camera_meta["camera_to_world"], dtype=np.float64) @ np.diag(
-            [1.0, -1.0, -1.0, 1.0]
-        )
+        extrinsic = np.asarray(
+            camera_meta["camera_to_world"], dtype=np.float64
+        ) @ np.diag([1.0, -1.0, -1.0, 1.0])
     else:
-        raise KeyError("camera_meta must provide extrinsic_cam2world or camera_to_world")
+        raise KeyError(
+            "camera_meta must provide extrinsic_cam2world or camera_to_world"
+        )
     return intrinsic, extrinsic
 
 

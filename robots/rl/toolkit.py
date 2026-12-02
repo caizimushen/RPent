@@ -583,9 +583,7 @@ class RLToolkit(Toolkit):
             **runtime_kwargs,
         )
         if sim2real is not None or sim2real_seed is not None:
-            self._primitives.configure_sim2real(
-                sim2real, episode_seed=sim2real_seed
-            )
+            self._primitives.configure_sim2real(sim2real, episode_seed=sim2real_seed)
         if resolved_image_size is not None and (
             self._env_spec.resize_policy == "always"
             or (

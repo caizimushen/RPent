@@ -221,9 +221,9 @@ class RoboDojoRLPrimitives(RecordedPerception):
         depth_arr = np.asarray(depth, dtype=np.float32)
         if depth_arr.ndim == 3:
             depth_arr = depth_arr[..., 0]
-        depth_m = np.where(np.isfinite(depth_arr) & (depth_arr > 0), depth_arr, np.nan).astype(
-            np.float32
-        )
+        depth_m = np.where(
+            np.isfinite(depth_arr) & (depth_arr > 0), depth_arr, np.nan
+        ).astype(np.float32)
         return (
             np.asarray(frame["color"]),
             depth_m,
@@ -415,11 +415,7 @@ class RoboDojoRLPrimitives(RecordedPerception):
                 break
 
         status = (
-            "error"
-            if result.data.get("error")
-            else "reached"
-            if reached
-            else "partial"
+            "error" if result.data.get("error") else "reached" if reached else "partial"
         )
         result.data.update(
             arm=arm,

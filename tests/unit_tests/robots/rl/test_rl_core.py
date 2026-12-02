@@ -413,7 +413,12 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
         "robotwin": ((480, 640), (384, 512), True, {"left": 22.4, "right": 58.1}),
         "robodojo": ((480, 640), (384, 512), True, {"left": 18.0, "right": 88.0}),
         "real_franka": ((480, 640), (384, 512), False, 52.0),
-        "real_dual_franka": ((480, 640), (384, 512), True, {"left": 40.0, "right": 60.0}),
+        "real_dual_franka": (
+            (480, 640),
+            (384, 512),
+            True,
+            {"left": 40.0, "right": 60.0},
+        ),
     }
 
     for env_name, (native_hw, expected_hw, is_dual, expected_jaw) in env_specs.items():

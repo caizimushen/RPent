@@ -289,7 +289,11 @@ def build_env_cfg(
     )
     native_task_config.eval_video_log = False
     native_task_config.render_freq = 0
-    if camera_type and "camera" in native_task_config and native_task_config.camera is not None:
+    if (
+        camera_type
+        and "camera" in native_task_config
+        and native_task_config.camera is not None
+    ):
         native_task_config.camera.head_camera_type = camera_type
         native_task_config.camera.wrist_camera_type = camera_type
 

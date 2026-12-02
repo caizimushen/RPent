@@ -289,9 +289,7 @@ class Sam3Facade(RpcFacade):
             return nullcontext()
         stack = ExitStack()
         stack.enter_context(self._torch.inference_mode())
-        stack.enter_context(
-            self._torch.autocast("cuda", dtype=self._torch.bfloat16)
-        )
+        stack.enter_context(self._torch.autocast("cuda", dtype=self._torch.bfloat16))
         return stack
 
     def _state_for_image(self, image_bytes: bytes) -> dict[str, Any]:

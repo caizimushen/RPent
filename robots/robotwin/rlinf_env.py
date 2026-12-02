@@ -440,7 +440,9 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         with sub_env.lock:
             task = sub_env.task
             task._update_render()
-            resolved = [(name, self._get_camera(sub_env, name)) for name in camera_names]
+            resolved = [
+                (name, self._get_camera(sub_env, name)) for name in camera_names
+            ]
             for _name, camera in resolved:
                 camera.take_picture()
             captured: dict[str, tuple[Any, dict[str, Any]]] = {}

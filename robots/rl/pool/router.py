@@ -178,14 +178,15 @@ class SimPoolRouter:
             if aff is not None:
                 import hashlib
 
-                idx = int(hashlib.blake2b(aff.encode(), digest_size=4).hexdigest(), 16) % len(
-                    self.backends
-                )
+                idx = int(
+                    hashlib.blake2b(aff.encode(), digest_size=4).hexdigest(), 16
+                ) % len(self.backends)
                 cand = self.backends[idx]
                 if (
                     cand in candidates
                     and now >= self._cooldown_until.get(cand, 0.0)
-                    and self._reserved.get(cand, 0) < max(self._capacity.get(cand, 1), 1)
+                    and self._reserved.get(cand, 0)
+                    < max(self._capacity.get(cand, 1), 1)
                 ):
                     preferred = cand
 

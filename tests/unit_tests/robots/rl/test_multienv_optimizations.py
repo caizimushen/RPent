@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import io
 import pickle
 import subprocess
 import sys
@@ -106,9 +105,7 @@ def test_sim2real_2d_depth_fast_path_folds_extrinsic_jitter():
         "intrinsic_K": [[200.0, 0.0, 16.0], [0.0, 200.0, 16.0], [0.0, 0.0, 1.0]],
         "extrinsic_cam2world": np.eye(4).tolist(),
     }
-    rgb2, depth2, cal2 = perturber.perturb_capture(
-        "wrist", rgb, depth, cal, step_idx=0
-    )
+    rgb2, depth2, cal2 = perturber.perturb_capture("wrist", rgb, depth, cal, step_idx=0)
     assert rgb2.shape == rgb.shape
     assert depth2.ndim == 2 and depth2.dtype == np.float32
     assert np.isnan(depth2[0:4, 0:4]).all()

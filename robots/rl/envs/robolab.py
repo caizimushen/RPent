@@ -374,4 +374,8 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
             "raw_point_map_unit": "m",
             "env_steps": self.env_steps,
         }
-        return np.asarray(frame["color"]).copy(), np.asarray(depth, dtype=np.float32), calibration
+        return (
+            np.asarray(frame["color"]).copy(),
+            np.asarray(depth, dtype=np.float32),
+            calibration,
+        )

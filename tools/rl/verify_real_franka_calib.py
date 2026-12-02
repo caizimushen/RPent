@@ -72,7 +72,9 @@ def verify_config(
     tool_rot = robotiq.tool_rotation()
     r_chk = _check_se3("robotiq_tool_rotation", _embed_rot(tool_rot))
     offsets = {
-        f"opening_{op:.1f}": round(float(robotiq.pad_offset_in_flange(op)[2]) * 1000.0, 2)
+        f"opening_{op:.1f}": round(
+            float(robotiq.pad_offset_in_flange(op)[2]) * 1000.0, 2
+        )
         for op in (0.0, 0.5, 1.0)
     }
     # Round-trip flange <-> TCP check at downward pose

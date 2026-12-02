@@ -99,7 +99,12 @@ def _panda_hand_wristcam_pose():
 
     realsense_rot = Rotation.from_euler("xyz", [0.0, -np.pi / 2, np.pi]).as_quat()
     # scipy returns xyzw; sapien.Pose expects wxyz
-    realsense_q = [realsense_rot[3], realsense_rot[0], realsense_rot[1], realsense_rot[2]]
+    realsense_q = [
+        realsense_rot[3],
+        realsense_rot[0],
+        realsense_rot[1],
+        realsense_rot[2],
+    ]
     return sapien.Pose(p=[0.035, 0.0, 0.036], q=realsense_q) * sapien.Pose(
         p=[0.0, 0.02, 0.0115], q=[1.0, 0.0, 0.0, 0.0]
     )
@@ -112,7 +117,9 @@ def _synthetic_wrist_camera_mount(sub_agent):
 
     links = sub_agent.robot.links_map
     if "camera_link" in links:
-        return links["camera_link"], sapien.Pose(p=[0.0, 0.0, 0.0], q=[1.0, 0.0, 0.0, 0.0])
+        return links["camera_link"], sapien.Pose(
+            p=[0.0, 0.0, 0.0], q=[1.0, 0.0, 0.0, 0.0]
+        )
     if "panda_hand" in links:
         return links["panda_hand"], _panda_hand_wristcam_pose()
 
@@ -126,7 +133,9 @@ def _synthetic_wrist_camera_mount(sub_agent):
     if mount_link is not None and not hasattr(mount_link, "pose"):
         mount_link = getattr(mount_link, "parent_link", None)
     if mount_link is None:
-        mount_link = getattr(sub_agent, "finger1_link", None) or sub_agent.robot.links[-1]
+        mount_link = (
+            getattr(sub_agent, "finger1_link", None) or sub_agent.robot.links[-1]
+        )
 
     inv_mount = np.linalg.inv(transform(mount_link.pose))
     f1_link = getattr(sub_agent, "finger1_tip", None) or getattr(
@@ -146,16 +155,24 @@ def _synthetic_wrist_camera_mount(sub_agent):
         tcp_local = np.array([0.0, 0.0, 0.08], dtype=float)
 
     approach_norm = float(np.linalg.norm(tcp_local))
-    approach = tcp_local / approach_norm if approach_norm > 1e-4 else np.array([0.0, 0.0, 1.0])
+    approach = (
+        tcp_local / approach_norm if approach_norm > 1e-4 else np.array([0.0, 0.0, 1.0])
+    )
     if f1_link is not None and f2_link is not None:
         p1 = (inv_mount @ transform(f1_link.pose))[:3, 3]
         p2 = (inv_mount @ transform(f2_link.pose))[:3, 3]
         closing = p1 - p2
         closing = closing - approach * float(closing @ approach)
         closing_norm = float(np.linalg.norm(closing))
-        closing = closing / closing_norm if closing_norm > 1e-4 else np.array([1.0, 0.0, 0.0])
+        closing = (
+            closing / closing_norm if closing_norm > 1e-4 else np.array([1.0, 0.0, 0.0])
+        )
     else:
-        ref = np.array([1.0, 0.0, 0.0]) if abs(approach[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        ref = (
+            np.array([1.0, 0.0, 0.0])
+            if abs(approach[0]) < 0.9
+            else np.array([0.0, 1.0, 0.0])
+        )
         closing = ref - approach * float(ref @ approach)
         closing /= float(np.linalg.norm(closing))
     up = np.cross(closing, approach)
@@ -177,8 +194,10 @@ _DYNAMIC_ASSET_TASKS = frozenset({"PickSingleYCB-v1", "DrawSVG-v1", "DrawTriangl
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid ManiSkill render_quality={value!r}; expected 'high' or 'fast'"
@@ -686,9 +705,7 @@ class ManiSkillArm(CartesianServoMixin):
                 max_iterations=100,
             )
             clipped = q0.copy()
-            clipped[self.arm_indices] = np.clip(
-                sol[self.arm_indices], *self.arm_bounds
-            )
+            clipped[self.arm_indices] = np.clip(sol[self.arm_indices], *self.arm_bounds)
             self.pin.compute_forward_kinematics(clipped)
             fk = self.pin.get_link_pose(ee_idx).to_transformation_matrix()
             pos_err = float(np.linalg.norm(fk[:3, 3] - target_mat[:3, 3]))
@@ -712,14 +729,22 @@ class ManiSkillArm(CartesianServoMixin):
                     else az
                 )
                 candidates = [
-                    Rotation.from_euler("z", az - curr_az).as_matrix() @ curr_mat[:3, :3],
+                    Rotation.from_euler("z", az - curr_az).as_matrix()
+                    @ curr_mat[:3, :3],
                     Rotation.from_euler("z", az).as_matrix()
                     @ Rotation.from_euler("z", -curr_az).as_matrix()
                     @ goal[:3, :3],
                 ]
                 # Try fine yaw offsets around the natural base azimuth to find
                 # the closest reachable orientation achieving exact position.
-                for delta_yaw in (0.0, np.pi / 2, -np.pi / 2, np.pi, np.pi / 4, -np.pi / 4):
+                for delta_yaw in (
+                    0.0,
+                    np.pi / 2,
+                    -np.pi / 2,
+                    np.pi,
+                    np.pi / 4,
+                    -np.pi / 4,
+                ):
                     candidates.append(
                         Rotation.from_euler("z", delta_yaw).as_matrix() @ goal[:3, :3]
                     )
@@ -732,7 +757,9 @@ class ManiSkillArm(CartesianServoMixin):
                         if best_pos_err <= 0.004:
                             break
             # Final fallback: damped position-only Jacobian iterations on 5-DoF arm.
-            if best_pos_err > 0.006 and hasattr(self.pin, "compute_single_link_local_jacobian"):
+            if best_pos_err > 0.006 and hasattr(
+                self.pin, "compute_single_link_local_jacobian"
+            ):
                 q_iter = best_q.copy()
                 for _ in range(40):
                     self.pin.compute_forward_kinematics(q_iter)
@@ -743,7 +770,9 @@ class ManiSkillArm(CartesianServoMixin):
                         best_q, best_pos_err = q_iter.copy(), err_now
                     if err_now <= 0.003:
                         break
-                    jac_local = self.pin.compute_single_link_local_jacobian(q_iter, ee_idx)
+                    jac_local = self.pin.compute_single_link_local_jacobian(
+                        q_iter, ee_idx
+                    )
                     j_pos = (fk[:3, :3] @ jac_local[:3, :])[:, self.arm_indices]
                     jjt = j_pos @ j_pos.T + 1e-3 * np.eye(3)
                     dq = j_pos.T @ np.linalg.solve(jjt, dp)
@@ -1125,7 +1154,10 @@ class ManiSkillRLPrimitives(RecordedPerception):
         if not isinstance(sensors, dict) or camera not in sensors:
             return None
         sensor = sensors[camera]
-        if not (callable(getattr(sensor, "capture", None)) and callable(getattr(sensor, "get_obs", None))):
+        if not (
+            callable(getattr(sensor, "capture", None))
+            and callable(getattr(sensor, "get_obs", None))
+        ):
             return None
         native.scene.update_render()
         sensor.capture()

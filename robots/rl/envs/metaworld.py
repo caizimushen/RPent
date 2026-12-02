@@ -14,10 +14,10 @@
 
 """Native MetaWorld scene, calibrated cameras, and fixed-horizon TCP control."""
 
-from functools import lru_cache
 import hashlib
 import os
 import pickle
+from functools import lru_cache
 
 import numpy as np
 
@@ -101,8 +101,10 @@ _SITE_TO_INNER_PAD_OFFSET_M = 0.01205
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid MetaWorld render_quality={value!r}; expected 'high' or 'fast'"
@@ -476,7 +478,10 @@ class LocalMetaWorldEnv:
         self.last_info = {**self.identity, "init_state_id": index}
 
     def reset_episode(
-        self, index: int, max_episode_steps: int = 10000, task_language: str | None = None
+        self,
+        index: int,
+        max_episode_steps: int = 10000,
+        task_language: str | None = None,
     ) -> None:
         """Reset this same-task host to a new initial state without recreating MuJoCo."""
         if task_language is not None:

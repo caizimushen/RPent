@@ -32,13 +32,12 @@ Episode termination on real hardware:
 from __future__ import annotations
 
 import argparse
-import base64
-from dataclasses import replace
 import json
 import queue
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -149,7 +148,9 @@ class _DryRunMockFrankaEnv:
     def set_gripper_width(self, opening: float) -> None:
         self._grip = float(np.clip(opening, 0.0, 1.0))
 
-    def get_live_camera_observation(self) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    def get_live_camera_observation(
+        self,
+    ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
         rgb = np.full((480, 640, 3), 120, dtype=np.uint8)
         depth = np.full((480, 640), 0.65, dtype=np.float32)
         return (
@@ -221,7 +222,9 @@ def _build_hardware_env(cfg: dict[str, Any], *, task: str, dry_run: bool) -> Any
     hw = cfg.get("hardware", {})
     if mode == "single":
         try:
-            from rlinf.envs.real.franka.base import FrankaEnv  # type: ignore[import-not-found]
+            from rlinf.envs.real.franka.base import (
+                FrankaEnv,  # type: ignore[import-not-found]
+            )
         except ImportError as exc:
             raise RuntimeError(
                 "Could not import rlinf.envs.real.franka.base.FrankaEnv. "
@@ -301,8 +304,10 @@ def build_toolkit_from_config(
 ) -> RLToolkit:
     mode = str(cfg.get("mode", "single")).lower()
     env_name = "real_dual_franka" if mode == "dual" else "real_franka"
-    hw_env = env_override if env_override is not None else _build_hardware_env(
-        cfg, task=task, dry_run=dry_run
+    hw_env = (
+        env_override
+        if env_override is not None
+        else _build_hardware_env(cfg, task=task, dry_run=dry_run)
     )
     robotiq_cfg = RobotiqGeometryConfig.from_mapping(cfg.get("robotiq"))
     safety_cfg = SafetyConfig.from_mapping(cfg.get("safety"))
@@ -390,9 +395,7 @@ def run_real_episode(
     )
     tools = openai_tool_schemas(toolkit.list_tools())
     init_obs = toolkit.initial_observation()
-    init_cameras = [
-        str(item["camera"]) for item in init_obs.data.get("images", [])
-    ]
+    init_cameras = [str(item["camera"]) for item in init_obs.data.get("images", [])]
     conv = EpisodeConversation(
         system_prompt=sys_prompt,
         user_message=usr_msg,
@@ -434,11 +437,15 @@ def run_real_episode(
             for turn_idx in range(max_turns):
                 ev = monitor.poll()
                 if ev is not None:
-                    toolkit._primitives.mark_operator_complete(success=(ev == "success"))
+                    toolkit._primitives.mark_operator_complete(
+                        success=(ev == "success")
+                    )
                     stop_reason = f"operator_{ev}"
                     break
                 if toolkit._primitives.ended:
-                    stop_reason = "operator_complete" if toolkit.solved() else "truncated"
+                    stop_reason = (
+                        "operator_complete" if toolkit.solved() else "truncated"
+                    )
                     break
 
                 turns_run = turn_idx + 1
@@ -519,10 +526,14 @@ def run_real_episode(
                 if toolkit._primitives.ended or stop_reason.startswith("operator_"):
                     break
                 if confirm_active and sys.stdin.isatty():
-                    op = input(
-                        "[Operator] Enter=continue, 's'=mark success & finish, "
-                        "'f'=mark fail & finish: "
-                    ).strip().lower()
+                    op = (
+                        input(
+                            "[Operator] Enter=continue, 's'=mark success & finish, "
+                            "'f'=mark fail & finish: "
+                        )
+                        .strip()
+                        .lower()
+                    )
                     if op in {"s", "success"}:
                         toolkit._primitives.mark_operator_complete(success=True)
                         stop_reason = "operator_success"
@@ -556,7 +567,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Run zero-shot RPent RL-v2 VLM agent on real single/dual Franka."
     )
     parser.add_argument("--config", required=True, help="Path to Franka YAML config.")
-    parser.add_argument("--task", required=True, help="Natural language task instruction.")
+    parser.add_argument(
+        "--task", required=True, help="Natural language task instruction."
+    )
     parser.add_argument(
         "--output-dir", default=None, help="Directory to save RGB-D/step artifacts."
     )

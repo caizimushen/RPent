@@ -241,9 +241,7 @@ class CartesianServoMixin:
             error = opening - cur_open
             if steps > 0:
                 still = (
-                    still + 1
-                    if abs(cur_open - previous) < config.settle_opening
-                    else 0
+                    still + 1 if abs(cur_open - previous) < config.settle_opening else 0
                 )
             previous = cur_open
             settled = still >= config.settle_steps

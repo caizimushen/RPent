@@ -103,9 +103,7 @@ def main() -> None:
     p_serve.add_argument("--open-vram-wait-timeout-s", type=float, default=15.0)
     p_serve.add_argument("--open-oom-retries", type=int, default=3)
     p_serve.add_argument("--open-oom-backoff-s", type=float, default=3.0)
-    p_serve.add_argument(
-        "--render-quality", choices=("high", "fast"), default=None
-    )
+    p_serve.add_argument("--render-quality", choices=("high", "fast"), default=None)
     p_serve.add_argument("--slots-per-worker", type=int, default=1)
     p_serve.add_argument("--log-dir", type=Path, default=None)
 
@@ -128,9 +126,7 @@ def main() -> None:
     p_worker.add_argument("--sam3-timeout-s", type=float, default=120.0)
     p_worker.add_argument("--assets-path", default=None)
     p_worker.add_argument("--libero-type", default=None)
-    p_worker.add_argument(
-        "--render-quality", choices=("high", "fast"), default=None
-    )
+    p_worker.add_argument("--render-quality", choices=("high", "fast"), default=None)
     p_worker.add_argument("--slots-per-worker", type=int, default=1)
 
     args = parser.parse_args()

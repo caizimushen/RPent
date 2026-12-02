@@ -68,7 +68,9 @@ class RobotiqGeometryConfig:
             return cls()
         mode = str(raw.get("gripper_mode", "continuous")).strip().lower()
         if mode not in {"continuous", "binary"}:
-            raise ValueError(f"gripper_mode must be 'continuous' or 'binary', got {mode!r}")
+            raise ValueError(
+                f"gripper_mode must be 'continuous' or 'binary', got {mode!r}"
+            )
         return cls(
             closing_axis_in_flange=tuple(
                 float(v) for v in raw.get("closing_axis_in_flange", (0.0, 1.0, 0.0))
@@ -116,7 +118,9 @@ class SafetyConfig:
         defaults = cls().__dict__.copy()
         for k, v in raw.items():
             if k in defaults:
-                defaults[k] = tuple(float(x) for x in v) if k.startswith("workspace_") else v
+                defaults[k] = (
+                    tuple(float(x) for x in v) if k.startswith("workspace_") else v
+                )
         return cls(**defaults)
 
 
@@ -188,7 +192,9 @@ def load_easy_handeye_matrix(path: str | Path) -> np.ndarray:
         xyz = [float(tf["x"]), float(tf["y"]), float(tf["z"])]
         quat_xyzw = [float(tf["qx"]), float(tf["qy"]), float(tf["qz"]), float(tf["qw"])]
     else:
-        raise ValueError(f"Unrecognized easy_handeye transform keys in {path}: {list(tf)}")
+        raise ValueError(
+            f"Unrecognized easy_handeye transform keys in {path}: {list(tf)}"
+        )
     mat = np.eye(4, dtype=np.float64)
     mat[:3, :3] = Rotation.from_quat(quat_xyzw).as_matrix()
     mat[:3, 3] = xyz
@@ -211,8 +217,12 @@ def compute_dual_franka_coordinates(
     left_origin = np.asarray(t_right_from_left[:3, 3], dtype=np.float64)
     right_origin = np.zeros(3, dtype=np.float64)
     mid = 0.5 * (left_origin + right_origin)
-    table_top = np.array([mid[0], mid[1], float(table_height_in_right_base_m)], dtype=np.float64)
-    cal = mounting_calibration(left_origin, right_origin, table_top, support_surface="table")
+    table_top = np.array(
+        [mid[0], mid[1], float(table_height_in_right_base_m)], dtype=np.float64
+    )
+    cal = mounting_calibration(
+        left_origin, right_origin, table_top, support_surface="table"
+    )
     cal["tcp"] = "robotiq_inner_contact_pad_midpoint"
     return Coordinates.from_control({"coordinate_calibration": cal})
 
@@ -264,9 +274,16 @@ def wrench_exceeds_limit(
     torque: Sequence[float] | None,
     safety: SafetyConfig,
 ) -> bool:
-    if force is not None and float(np.linalg.norm(np.asarray(force, dtype=float))) > safety.max_force_n:
+    if (
+        force is not None
+        and float(np.linalg.norm(np.asarray(force, dtype=float))) > safety.max_force_n
+    ):
         return True
-    if torque is not None and float(np.linalg.norm(np.asarray(torque, dtype=float))) > safety.max_torque_nm:
+    if (
+        torque is not None
+        and float(np.linalg.norm(np.asarray(torque, dtype=float)))
+        > safety.max_torque_nm
+    ):
         return True
     return False
 
@@ -280,8 +297,12 @@ def cli_confirm_move(
     """Interactive terminal gate for ``--confirm-before-move`` safety trials."""
     cm = [round(float(v) * 100.0, 2) for v in target_xyz_m]
     rpy = [round(float(v), 3) for v in target_rpy]
-    ans = input(
-        f"[CONFIRM MOVE] arm={arm} target_xyz_cm={cm} rpy_rad={rpy} "
-        f"displacement={disp_m * 100.0:.2f}cm | Press [Enter] to execute, [n] to block: "
-    ).strip().lower()
+    ans = (
+        input(
+            f"[CONFIRM MOVE] arm={arm} target_xyz_cm={cm} rpy_rad={rpy} "
+            f"displacement={disp_m * 100.0:.2f}cm | Press [Enter] to execute, [n] to block: "
+        )
+        .strip()
+        .lower()
+    )
     return ans in {"", "y", "yes"}

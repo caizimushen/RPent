@@ -247,7 +247,9 @@ class RealFrankaRLPrimitives(CartesianServoMixin, RecordedPerception):
         )
         disp = float(np.linalg.norm(clipped_xyz - start.xyz))
         if self._confirm_move_fn is not None:
-            if not self._confirm_move_fn("arm", clipped_xyz, rpy_of(target_rot_gen), disp):
+            if not self._confirm_move_fn(
+                "arm", clipped_xyz, rpy_of(target_rot_gen), disp
+            ):
                 return ToolResult(
                     data={
                         "status": "partial",
@@ -330,7 +332,9 @@ class RealFrankaRLPrimitives(CartesianServoMixin, RecordedPerception):
         binary_mismatch = False
         if self.robotiq.gripper_mode == "binary":
             binary_target = 1.0 if target_opening >= 0.5 else 0.0
-            binary_mismatch = abs(target_opening - binary_target) > self.safety.opening_tolerance
+            binary_mismatch = (
+                abs(target_opening - binary_target) > self.safety.opening_tolerance
+            )
             cmd_open = binary_target >= 0.5
             if callable(getattr(self.env, "set_gripper", None)):
                 self.env.set_gripper(open=cmd_open)

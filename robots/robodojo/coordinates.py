@@ -110,7 +110,9 @@ def calibrate(env, env_idx: int = 0):
             prim
             for prim in stage.Traverse()
             if re.fullmatch(articulation.cfg.prim_path, str(prim.GetPath()))
-            and str(prim.GetPath()).startswith(manager.scene.env_prim_paths[env_idx] + "/")
+            and str(prim.GetPath()).startswith(
+                manager.scene.env_prim_paths[env_idx] + "/"
+            )
         ]
         if len(roots) != 1:
             raise ValueError(
@@ -118,7 +120,9 @@ def calibrate(env, env_idx: int = 0):
             )
         root = roots[0]
         native = pose_matrix(
-            _by_env(manager.get_real_endpose(robot, [env_idx], is_relative=False), env_idx)
+            _by_env(
+                manager.get_real_endpose(robot, [env_idx], is_relative=False), env_idx
+            )
         )
         mount = _by_env(
             manager.get_link_pose(robot, robot.base_link, [env_idx], is_relative=False),

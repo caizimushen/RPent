@@ -403,7 +403,9 @@ def _motion_state(env, env_idx: int = 0) -> dict:
             for link, local_offset in zip(finger_links, pad_offsets, strict=True):
                 mat = pose_matrix(
                     _by_env(
-                        manager.get_link_pose(robot, link, [env_idx], is_relative=False),
+                        manager.get_link_pose(
+                            robot, link, [env_idx], is_relative=False
+                        ),
                         env_idx,
                     )
                 )
@@ -424,7 +426,13 @@ def _motion_state(env, env_idx: int = 0) -> dict:
         ).tolist()
         state["targets"][gripper_key] = [
             _gripper_value(
-                float(np.clip(normalized(float(previous[gripper_key]["position"][0])), 0.0, 1.0))
+                float(
+                    np.clip(
+                        normalized(float(previous[gripper_key]["position"][0])),
+                        0.0,
+                        1.0,
+                    )
+                )
             )
         ]
     return state

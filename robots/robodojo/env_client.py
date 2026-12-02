@@ -120,7 +120,11 @@ class _ExecutionState:
         """Deliver a receipt whose action counts were validated by the client."""
         self.step = feedback["step_after"]
         count = feedback["executed_actions"]
-        if require_observation and count and not isinstance(feedback.get("observation"), dict):
+        if (
+            require_observation
+            and count
+            and not isinstance(feedback.get("observation"), dict)
+        ):
             raise self.lost("executed action has no observation", feedback=feedback)
         if self.policy_observer is not None:
             self.notify("action_feedback", **feedback)

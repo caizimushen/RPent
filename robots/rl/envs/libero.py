@@ -52,8 +52,10 @@ _TEXTURE_PATH_RE = re.compile(r'file="([^"]+\.(?:png|jpg|jpeg))"', re.IGNORECASE
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid LIBERO render_quality={value!r}; expected 'high' or 'fast'"
@@ -94,7 +96,9 @@ def _load_init_states_file(init_states_path: str) -> np.ndarray:
     """Load a LIBERO ``.pruned_init`` archive using stdlib zipfile+pickle (zero torch)."""
     path = Path(init_states_path)
     if not path.is_file():
-        raise FileNotFoundError(f"LIBERO init states file not found: {init_states_path}")
+        raise FileNotFoundError(
+            f"LIBERO init states file not found: {init_states_path}"
+        )
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path, "r") as zf:
@@ -313,7 +317,9 @@ class LocalLiberoEnv:
         if robot_base:
             env_kwargs["robots"] = [robot_base]
 
-        with _patch_mujoco_texture_downscale(self._render_quality == "fast", max_dim=512):
+        with _patch_mujoco_texture_downscale(
+            self._render_quality == "fast", max_dim=512
+        ):
             raw_env = control_env_cls(**env_kwargs)
         self._wrapped = ControlObservation(raw_env)
         self._renderer = None
@@ -404,8 +410,12 @@ class LocalLiberoEnv:
             self._renderer = None
 
         mj_model = self._sim.model._model
-        mj_model.vis.global_.offwidth = max(int(mj_model.vis.global_.offwidth), target[1])
-        mj_model.vis.global_.offheight = max(int(mj_model.vis.global_.offheight), target[0])
+        mj_model.vis.global_.offwidth = max(
+            int(mj_model.vis.global_.offwidth), target[1]
+        )
+        mj_model.vis.global_.offheight = max(
+            int(mj_model.vis.global_.offheight), target[0]
+        )
         if self._render_quality == "fast":
             mj_model.vis.quality.offsamples = 0
             mj_model.vis.quality.shadowsize = 512
@@ -448,7 +458,9 @@ class LocalLiberoEnv:
         h = int(self.image_size if height is None else height)
         w = int(self.image_size if width is None else width)
         renderer = self._ensure_renderer(h, w)
-        renderer.update_scene(self._sim.data._data, camera=camera_name, scene_option=self._vopt)
+        renderer.update_scene(
+            self._sim.data._data, camera=camera_name, scene_option=self._vopt
+        )
         if self._render_quality == "fast":
             renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
         rgb = renderer.render(out=self._rgb_buf).copy()

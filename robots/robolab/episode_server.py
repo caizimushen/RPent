@@ -66,8 +66,10 @@ _MIN_COHORT_ENV_SPACING = 15.0
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid RoboLab render_quality={value!r}; expected 'high' or 'fast'"
@@ -324,7 +326,9 @@ class RoboLabEpisodeEnvFacade(MainThreadServeMixin, RpcFacade):
         return {
             "coordinate_calibration": {
                 "base_xyz": _numpy(data.body_pos_w[idx, index]).tolist(),
-                "base_rotation": rotation_from_wxyz(_numpy(data.body_quat_w[idx, index]))
+                "base_rotation": rotation_from_wxyz(
+                    _numpy(data.body_quat_w[idx, index])
+                )
                 .as_matrix()
                 .tolist(),
                 "table_top_xyz": _table_top(self.env, slot_id=idx).tolist(),
@@ -636,7 +640,9 @@ class RoboLabEpisodeRuntime:
         flange_xyz = _numpy(robot.data.body_pos_w[slot_id, base_idx])
         flange_quat = _numpy(robot.data.body_quat_w[slot_id, base_idx])
         root_xyz = _numpy(robot.data.root_pos_w[slot_id])
-        root_rot = rotation_from_wxyz(_numpy(robot.data.root_quat_w[slot_id])).as_matrix()
+        root_rot = rotation_from_wxyz(
+            _numpy(robot.data.root_quat_w[slot_id])
+        ).as_matrix()
         native_close = float(_numpy(robot.data.joint_pos[slot_id, finger_idx])) / (
             np.pi / 4
         )
@@ -704,9 +710,7 @@ class RoboLabEpisodeRuntime:
         import torch
 
         env = self._scene
-        other_active = [
-            s for s in self._slot_to_session if s != slot_id
-        ]
+        other_active = [s for s in self._slot_to_session if s != slot_id]
         # Fast path 1: no other slots active -> full clean reset_eval_state() + reset(seed).
         if not other_active:
             with _suppress_sim_render(env, enabled=self._defer_render):
@@ -723,10 +727,7 @@ class RoboLabEpisodeRuntime:
             return
 
         # Fast path 2: same seed as the cohort's reset AND this slot has never been stepped.
-        if (
-            self._cached_init_seed == int(seed)
-            and slot_id not in self._slot_stepped
-        ):
+        if self._cached_init_seed == int(seed) and slot_id not in self._slot_stepped:
             self._clear_slot_eval_state(env, slot_id)
             ep_len = getattr(env, "episode_length_buf", None)
             if ep_len is not None:
@@ -808,8 +809,8 @@ class RoboLabEpisodeRuntime:
 
         import copy
         import hashlib
-        import torch
 
+        import torch
         from robolab.constants import set_output_dir
         from robolab.core.environments.config import parse_env_cfg
         from robolab.core.environments.runtime import create_env
@@ -961,10 +962,7 @@ class RoboLabEpisodeRuntime:
                         params = getattr(term, "params", None)
                         if isinstance(params, dict):
                             sc = params.get("sensor_cfg")
-                            if (
-                                getattr(sc, "name", None)
-                                == "over_shoulder_left_camera"
-                            ):
+                            if getattr(sc, "name", None) == "over_shoulder_left_camera":
                                 sc.name = "over_shoulder_right_camera"
 
             for name in active_cameras:

@@ -168,7 +168,11 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
             raw = pose_xyzw_to_matrix(self.env.get_arm_tcp_pose(arm))
         else:
             states = self.env.get_arm_states()
-            st = states[arm] if isinstance(states, Mapping) else states[self._arm_index(arm)]
+            st = (
+                states[arm]
+                if isinstance(states, Mapping)
+                else states[self._arm_index(arm)]
+            )
             pose = st["tcp_pose"] if isinstance(st, Mapping) else st.tcp_pose
             raw = pose_xyzw_to_matrix(pose)
         # DualFrankaTCPEnv reports each arm in its own base frame unless already unified.
@@ -180,7 +184,9 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
         if callable(getattr(self.env, "get_arm_gripper_position", None)):
             return float(np.clip(self.env.get_arm_gripper_position(arm), 0.0, 1.0))
         states = self.env.get_arm_states()
-        st = states[arm] if isinstance(states, Mapping) else states[self._arm_index(arm)]
+        st = (
+            states[arm] if isinstance(states, Mapping) else states[self._arm_index(arm)]
+        )
         if isinstance(st, Mapping):
             if "gripper_position" in st:
                 return float(np.clip(st["gripper_position"], 0.0, 1.0))
@@ -194,7 +200,9 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
         if not callable(getter):
             return None, None
         states = getter()
-        st = states[arm] if isinstance(states, Mapping) else states[self._arm_index(arm)]
+        st = (
+            states[arm] if isinstance(states, Mapping) else states[self._arm_index(arm)]
+        )
         if isinstance(st, Mapping):
             return st.get("tcp_force"), st.get("tcp_torque")
         return getattr(st, "tcp_force", None), getattr(st, "tcp_torque", None)
@@ -233,7 +241,8 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
     ) -> None:
         cmd_local = (
             self.t_left_from_right @ flange_right_base
-            if arm == "left" and not bool(getattr(self.env, "poses_in_right_base", False))
+            if arm == "left"
+            and not bool(getattr(self.env, "poses_in_right_base", False))
             else flange_right_base
         )
         pose_xyzw = matrix_to_pose_xyzw(cmd_local).astype(np.float32)
@@ -255,7 +264,9 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
         if self.ended:
             return ToolResult(data={"error": "episode_ended", "arm": arm})
         if xyz is None and orientation_rpy is None:
-            return ToolResult(data={"error": "Supply xyz, orientation_rpy, or both.", "arm": arm})
+            return ToolResult(
+                data={"error": "Supply xyz, orientation_rpy, or both.", "arm": arm}
+            )
         start_xyz, start_rot, _ = self._measure_arm(arm)
         req_xyz = start_xyz if xyz is None else np.asarray(xyz, dtype=np.float64)
         clipped_xyz, was_clipped = self.safety.clip_tcp_general(req_xyz)
@@ -266,7 +277,9 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
         )
         disp = float(np.linalg.norm(clipped_xyz - start_xyz))
         if self._confirm_move_fn is not None:
-            if not self._confirm_move_fn(arm, clipped_xyz, rpy_of(target_rot_gen), disp):
+            if not self._confirm_move_fn(
+                arm, clipped_xyz, rpy_of(target_rot_gen), disp
+            ):
                 return ToolResult(
                     data={
                         "arm": arm,
@@ -351,7 +364,9 @@ class RealDualFrankaRLPrimitives(RecordedPerception):
         binary_mismatch = False
         if self.robotiq.gripper_mode == "binary":
             binary_target = 1.0 if target_opening >= 0.5 else 0.0
-            binary_mismatch = abs(target_opening - binary_target) > self.safety.opening_tolerance
+            binary_mismatch = (
+                abs(target_opening - binary_target) > self.safety.opening_tolerance
+            )
             cmd_open = binary_target >= 0.5
             if callable(getattr(self.env, "set_arm_gripper", None)):
                 self.env.set_arm_gripper(arm, open=cmd_open)

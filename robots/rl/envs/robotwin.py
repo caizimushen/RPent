@@ -38,8 +38,10 @@ _ACTIVE_RENDER_QUALITY: str = "fast"
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid RoboTwin render_quality={value!r}; expected 'high' or 'fast'"
@@ -262,9 +264,7 @@ class LocalRoboTwinEnv:
             raise RuntimeError(
                 f"RoboTwin exact seed mismatch: requested {self._seed}, got {actual}"
             )
-        published = _evaluation_language(
-            self._task_config, self._task_name, self._seed
-        )
+        published = _evaluation_language(self._task_config, self._task_name, self._seed)
         if published is not None:
             self._env.set_task_language(published, env_id=0)
         self.last_info: dict[str, Any] = info

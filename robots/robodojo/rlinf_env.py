@@ -76,8 +76,10 @@ _RENDER_FLUSH_FRAMES = 3
 
 def _resolve_render_quality(render_quality: str | None) -> str:
     value = (
-        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
-    ).strip().lower()
+        (render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast")
+        .strip()
+        .lower()
+    )
     if value not in ("high", "fast"):
         raise ValueError(
             f"Invalid RoboDojo render_quality={value!r}; expected 'high' or 'fast'"
@@ -529,7 +531,11 @@ class RoboDojoAgentEnv:
                 gripper = item.get("gripper")
                 if arm_qpos is None and gripper is None:
                     raise ValueError("set arm_qpos and/or gripper")
-                q = _arm_target(self.env, robot, arm_qpos) if arm_qpos is not None else None
+                q = (
+                    _arm_target(self.env, robot, arm_qpos)
+                    if arm_qpos is not None
+                    else None
+                )
                 g = _gripper_value(gripper) if gripper is not None else None
                 validated.append((q, g))
         except (ValueError, TypeError) as exc:
@@ -791,9 +797,7 @@ class RoboDojoSlotEnv:
         return public_observation(obs)
 
     def plan_arm_path(self, arm: str, target_pose: list[float]) -> dict[str, Any]:
-        return _plan_arm_path(
-            self._runtime.env, arm, target_pose, env_idx=self.slot_id
-        )
+        return _plan_arm_path(self._runtime.env, arm, target_pose, env_idx=self.slot_id)
 
     def step_joint_trajectory(
         self,
@@ -1145,9 +1149,7 @@ class RoboDojoEpisodeRuntime:
             if ep_len is not None:
                 saved_ep_len = ep_len[idle_tensor].clone()
             ctrl_mgr = env.robot_manager.control_manager
-            saved_prev_ctrl = {
-                i: deepcopy(ctrl_mgr.prev_control[i]) for i in idle_ids
-            }
+            saved_prev_ctrl = {i: deepcopy(ctrl_mgr.prev_control[i]) for i in idle_ids}
             saved_cnt = {i: env.take_action_cnt[i] for i in idle_ids}
             saved_end = {i: env.end_flag[i] for i in idle_ids}
             saved_succ = {i: env.success[i] for i in idle_ids}
@@ -1172,9 +1174,7 @@ class RoboDojoEpisodeRuntime:
                         break
         finally:
             if idle_tensor is not None and saved_scene is not None:
-                scene.reset_to(
-                    saved_scene, env_ids=idle_tensor, is_relative=False
-                )
+                scene.reset_to(saved_scene, env_ids=idle_tensor, is_relative=False)
                 scene.write_data_to_sim()
                 ep_len = _isaac_ep_len_buf(env)
                 if ep_len is not None and saved_ep_len is not None:
