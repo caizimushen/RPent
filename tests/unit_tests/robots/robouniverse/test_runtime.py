@@ -294,7 +294,7 @@ def test_close_terminates_a_leftover_simulator_child(
     def still_running() -> bool:
         try:
             status = stat.read_text().rpartition(") ")[2].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
         return status != "Z"
 
