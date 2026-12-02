@@ -171,6 +171,8 @@ def _compact_action_result(
     if "grasp_status" in full:
         item["grasp_status"] = full["grasp_status"]
         item["opening"] = full["opening"]
+    elif action == "set_gripper" and full.get("opening") is not None:
+        item["opening"] = full["opening"]
     return item
 
 

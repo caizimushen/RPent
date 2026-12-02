@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -319,31 +320,37 @@ class RoboUniverseRLPrimitives(RecordedPerception):
 
     def robot_state(self) -> dict[str, Any]:
         result = {
-            "joint_position": self._q.tolist(),
-            "joint_names": self._joint_names,
-            "joint_units": self._joint_units,
             "env_steps": self.env_steps,
             "max_episode_steps": self._max_episode_steps,
             "terminated": self.native_success(),
             "truncated": self._truncated,
         }
-        if self.env_steps == 0:
+        if self.kinematics is None:
             result.update(
-                action_lower=self._lower.tolist(), action_upper=self._upper.tolist()
+                joint_position=self._q.tolist(),
+                joint_names=self._joint_names,
+                joint_units=self._joint_units,
             )
-        if self.kinematics is not None:
+            if self.env_steps == 0:
+                result.update(
+                    action_lower=self._lower.tolist(), action_upper=self._upper.tolist()
+                )
+            return result
 
-            def arm_state(arm: str) -> dict[str, Any]:
-                xyz, rpy = self.kinematics.pose(self._q, arm)
-                return {
-                    "pose": {"xyz": xyz.tolist(), "orientation_rpy": rpy.tolist()},
-                    "opening": float(self.kinematics.opening(self._q, arm)),
-                }
-
-            if len(self.kinematics.arms) == 1:
-                result.update(arm_state(self.kinematics.arms[0]))
-            else:
-                result["arms"] = {arm: arm_state(arm) for arm in self.kinematics.arms}
+        arms = {}
+        for arm in self.kinematics.arms:
+            xyz, rpy = self.kinematics.pose(self._q, arm)
+            arms[arm] = {
+                "pose": {
+                    "xyz": [round(float(value), 4) for value in xyz],
+                    "orientation_rpy": [round(float(value), 3) for value in rpy],
+                },
+                "opening": round(float(self.kinematics.opening(self._q, arm)), 3),
+            }
+        if len(arms) == 1:
+            result.update(next(iter(arms.values())))
+        else:
+            result.update(arms)
         return result
 
     def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
@@ -487,21 +494,32 @@ class RoboUniverseRLPrimitives(RecordedPerception):
             data["reason"] = "episode_ended" if self.ended else "target_unreached"
         return ToolResult(data=data)
 
-    def _drive(self, target: np.ndarray, reached: Callable[[], bool]) -> dict[str, Any]:
+    def _drive(
+        self,
+        target: np.ndarray,
+        reached: Callable[[], bool],
+        *,
+        opening_settled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         self.validate_joint_positions(target)
         start_step = self.env_steps
+        settled = False
         for _ in range(25):
             if self.ended or reached():
                 break
             self._step_target(target)
+            if opening_settled is not None and opening_settled():
+                settled = True
+                break
         result: dict[str, Any] = {"env_steps_consumed": self.env_steps - start_step}
         if reached():
             result["status"] = "reached"
         else:
-            result.update(
-                status="partial",
-                reason="episode_ended" if self.ended else "target_unreached",
-            )
+            if self.ended:
+                reason = "episode_ended"
+            else:
+                reason = "opening_differs" if settled else "target_unreached"
+            result.update(status="partial", reason=reason)
         return result
 
     def move_to(
@@ -522,26 +540,23 @@ class RoboUniverseRLPrimitives(RecordedPerception):
         goal_rpy = (
             initial_rpy if orientation_rpy is None else np.asarray(orientation_rpy)
         )
-        inverse_goal_rotation = Rotation.from_euler("xyz", goal_rpy).inv()
 
-        def residual(
-            measured_xyz: np.ndarray, measured_rpy: np.ndarray
-        ) -> PoseResidual:
+        def residual(position: np.ndarray, orientation: np.ndarray) -> PoseResidual:
+            measured_xyz, measured_rpy = self.kinematics.pose(self._q, arm)
+            error_rotation = Rotation.from_euler(
+                "xyz", orientation
+            ).inv() * Rotation.from_euler("xyz", measured_rpy)
             return PoseResidual(
-                float(np.linalg.norm(measured_xyz - goal_xyz)),
-                float(
-                    (
-                        inverse_goal_rotation * Rotation.from_euler("xyz", measured_rpy)
-                    ).magnitude()
-                ),
+                float(np.linalg.norm(measured_xyz - position)),
+                float(error_rotation.magnitude()),
             )
 
-        measured = residual(initial_xyz, initial_rpy)
+        measured = residual(goal_xyz, goal_rpy)
         result: dict[str, Any] = {"status": "reached", "env_steps_consumed": 0}
         if not measured.within_tolerance:
             try:
                 hold = np.clip(self._q, self._lower, self._upper)
-                target = self.kinematics.move(hold, arm, goal_xyz, goal_rpy)
+                targets = self.kinematics.waypoints(hold, arm, goal_xyz, goal_rpy)
             except NoIKSolution as exc:
                 result.update(
                     status="partial",
@@ -552,13 +567,18 @@ class RoboUniverseRLPrimitives(RecordedPerception):
             except ValueError as exc:
                 result.update(status="partial", reason=str(exc))
             else:
-                result = self._drive(
-                    target,
-                    lambda: (
-                        residual(*self.kinematics.pose(self._q, arm)).within_tolerance
-                    ),
-                )
-                measured = residual(*self.kinematics.pose(self._q, arm))
+                start_step = self.env_steps
+                for index, (xyz_i, rpy_i, target) in enumerate(targets, start=1):
+                    result = self._drive(
+                        target, lambda: residual(xyz_i, rpy_i).within_tolerance
+                    )
+                    if result["status"] != "reached":
+                        break
+                    if self.ended and index < len(targets):
+                        result.update(status="partial", reason="episode_ended")
+                        break
+                measured = residual(goal_xyz, goal_rpy)
+                result["env_steps_consumed"] = self.env_steps - start_step
         result.update(
             position_error_m=round(measured.position_error_m, 5),
             rotation_error_rad=round(measured.rotation_error_rad, 4),
@@ -573,11 +593,22 @@ class RoboUniverseRLPrimitives(RecordedPerception):
             )
         hold = np.clip(self._q, self._lower, self._upper)
         target = self.kinematics.gripper(hold, arm, opening)
+        initial = self.kinematics.opening(self._q, arm)
+        samples = deque([initial], maxlen=5)
+
+        def opening_settled() -> bool:
+            samples.append(self.kinematics.opening(self._q, arm))
+            return (
+                len(samples) == samples.maxlen and max(samples) - min(samples) <= 0.002
+            )
+
         result = self._drive(
             target,
             lambda: abs(self.kinematics.opening(self._q, arm) - opening) <= 0.05,
+            opening_settled=opening_settled if opening < initial else None,
         )
-        result["opening_error"] = round(
-            abs(self.kinematics.opening(self._q, arm) - opening), 3
+        measured = self.kinematics.opening(self._q, arm)
+        result.update(
+            opening=round(measured, 3), opening_error=round(abs(measured - opening), 3)
         )
         return ToolResult(data=result)

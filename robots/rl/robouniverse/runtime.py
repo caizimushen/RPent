@@ -266,6 +266,7 @@ class RoboUniverseSession:
             ) from exc
         error = reply.get("error")
         if error:
+            self._disconnect(graceful=False)
             error_type, message = error
             if operation in ("open", "reset") and error_type == "ValueError":
                 raise ValueError(message)

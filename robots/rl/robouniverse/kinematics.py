@@ -35,6 +35,11 @@ _JOINT_COUNTS = {"franka": 7, "agilex": 6}
 _TRANSLATION_TOLERANCE_M = 0.005
 _ROTATION_TOLERANCE_RAD = 0.05
 _ROTATION_WEIGHT_M_PER_RAD = 0.15
+_POSTURE_WEIGHT = 0.002
+_WAYPOINT_TRANSLATION_M = 0.04
+_WAYPOINT_ROTATION_RAD = 0.2
+_WAYPOINT_JOINT_LIMIT = 0.65
+_MAX_WAYPOINTS = 24
 _MODELS = Path(__file__).with_name("models")
 _FRANKA_TCP_QUAT = [2**-0.5, 0.0, 0.0, 2**-0.5]
 
@@ -255,7 +260,9 @@ def _mounting_frame(arms: dict[str, _Arm], forward_in_world: Any) -> Coordinates
     return Coordinates(origin, basis, tcp="calibrated_grasp_tcp")
 
 
-def _default_config(meta: Mapping[str, Any], mounts: Mapping[str, Any]) -> dict:
+def _default_config(
+    meta: Mapping[str, Any], mounts: Mapping[str, Any], forward_in_world: Any = None
+) -> dict:
     robot = meta["robot"]
     definitions = {}
     native_indices = {name: index for index, name in enumerate(meta["joint_names"])}
@@ -271,6 +278,7 @@ def _default_config(meta: Mapping[str, Any], mounts: Mapping[str, Any]) -> dict:
             base, tip = "arm_base", "link6"
             joints = [f"{arm}_joint{i}" for i in range(1, 7)]
             fingers = [f"{arm}_joint7", f"{arm}_joint8"]
+            # Both Piper finger slides are parallel to link6 X. The fingers' fixed origin is along link6 +Z.
             offset, rotation = [0.0, 0.0, 0.18], [1, 0, 0, 0]
         open_targets = []
         for finger in fingers:
@@ -295,7 +303,11 @@ def _default_config(meta: Mapping[str, Any], mounts: Mapping[str, Any]) -> dict:
                 "open": open_targets,
             },
         }
-    return {"case": meta["case"], "frame": "world", "arms": definitions}
+    return {
+        "case": meta["case"],
+        "forward_in_world": forward_in_world,
+        "arms": definitions,
+    }
 
 
 @dataclass(frozen=True)
@@ -375,29 +387,28 @@ class RoboUniverseKinematics:
         ]
         if sorted(mapped) != list(range(count)):
             raise ValueError("Calibration must map every native joint exactly once")
-        if calibration.get("frame") == "world":
-            frame = Coordinates(np.zeros(3), np.eye(3), tcp="calibrated_grasp_tcp")
-        else:
-            frame = _mounting_frame(models, calibration.get("forward_in_world"))
+        frame = _mounting_frame(models, calibration.get("forward_in_world"))
         return cls(frame, models, lower, upper)
 
     @classmethod
     def from_default(
         cls, meta: Mapping[str, Any], joint_position: Sequence[float]
     ) -> RoboUniverseKinematics | None:
-        """Resolve a world-frame profile from a measured or archive-pinned mount."""
+        """Resolve the mounting-frame profile from measured or archive-pinned robot poses."""
         pinned = json.loads(
             (_MODELS / "default_mounts.json").read_text(encoding="utf-8")
         )
         case = pinned.get(meta["case"])
         candidates = [(meta.get("robot_mounts"), True)]
+        forward = None
         if case and meta.get("archive_sha256") == case["archive_sha256"]:
+            forward = case.get("forward_in_world")
             candidates.append((case["arms"], False))
         for mounts, measured in candidates:
             if not mounts:
                 continue
             try:
-                config = _default_config(meta, mounts)
+                config = _default_config(meta, mounts, forward)
                 model = cls.from_config(config, meta)
                 if measured:
                     model._check_tip_frames(mounts, joint_position)
@@ -487,11 +498,15 @@ class RoboUniverseKinematics:
 
         lower, upper = self._lower[model.indices], self._upper[model.indices]
 
+        def objective(joints: np.ndarray) -> np.ndarray:
+            return np.r_[error(joints), _POSTURE_WEIGHT * (joints - current)]
+
         def solve(seed: np.ndarray) -> tuple[np.ndarray, PoseResidual]:
-            result = least_squares(error, seed, bounds=(lower, upper), max_nfev=100)
+            result = least_squares(objective, seed, bounds=(lower, upper), max_nfev=100)
+            pose_error = result.fun[:6]
             return result.x, PoseResidual(
-                float(np.linalg.norm(result.fun[:3])),
-                float(np.linalg.norm(result.fun[3:]) / _ROTATION_WEIGHT_M_PER_RAD),
+                float(np.linalg.norm(pose_error[:3])),
+                float(np.linalg.norm(pose_error[3:]) / _ROTATION_WEIGHT_M_PER_RAD),
             )
 
         joints, residual = solve(np.clip(current, lower, upper))
@@ -505,6 +520,48 @@ class RoboUniverseKinematics:
         target = native.copy()
         target[model.indices] = joints
         return target
+
+    def waypoints(
+        self,
+        q: Sequence[float],
+        arm: str | None,
+        xyz_m: Sequence[float],
+        rpy_rad: Sequence[float],
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Plan bounded linear TCP waypoints and continuous native joint targets."""
+        model = self._arm(arm)
+        start, start_rpy = self.pose(q, arm)
+        offset = _vector(xyz_m, 3, "TCP xyz") - start
+        rotation = Rotation.from_euler("xyz", start_rpy)
+        desired = Rotation.from_euler("xyz", _vector(rpy_rad, 3, "TCP RPY"))
+        twist = (rotation.inv() * desired).as_rotvec()
+        count = max(
+            1,
+            int(np.ceil(np.linalg.norm(offset) / _WAYPOINT_TRANSLATION_M)),
+            int(np.ceil(np.linalg.norm(twist) / _WAYPOINT_ROTATION_RAD)),
+        )
+        if count > _MAX_WAYPOINTS:
+            raise ValueError(
+                "TCP move exceeds the waypoint budget. Split it into smaller requests."
+            )
+        current = np.asarray(q, dtype=np.float64)
+        path = []
+        for index in range(1, count + 1):
+            fraction = index / count
+            position = start + fraction * offset
+            rotation_i = rotation * Rotation.from_rotvec(fraction * twist)
+            rpy_i = np.asarray(rpy_of(rotation_i.as_matrix()))
+            target = self.move(current, arm, position, rpy_i)
+            if (
+                np.max(np.abs(target[model.indices] - current[model.indices]))
+                > _WAYPOINT_JOINT_LIMIT
+            ):
+                raise ValueError(
+                    "IK needs a discontinuous joint change. Split the move or choose a different pose."
+                )
+            path.append((position, rpy_i, target))
+            current = target
+        return path
 
     def gripper(
         self, q: Sequence[float], arm: str | None, opening: float

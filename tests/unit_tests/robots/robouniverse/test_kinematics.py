@@ -158,3 +158,87 @@ def test_reachable_pose_recovers_from_a_local_minimum(tmp_path):
     assert np.linalg.norm(actual_rpy - rpy) <= 0.05
     np.testing.assert_array_equal(target[:8], current[:8])
     np.testing.assert_array_equal(target[-2:], current[-2:])
+
+
+def test_long_cartesian_move_plans_continuous_waypoints(tmp_path):
+    path, _, meta = _fixture(tmp_path, "franka")
+    model = RoboUniverseKinematics.from_config(path, meta)
+    current = np.array([0.2, -0.5, 0.6, 0.2, 0.35, -0.2, 0.2, 0.011, 0.013])
+    known = current.copy()
+    known[0] += 0.31
+    xyz, rpy = model.pose(known)
+    waypoints = model.waypoints(current, None, xyz, rpy)
+    assert len(waypoints) > 1
+    previous = model.pose(current)[0]
+    joints = current
+    for position, orientation, target in waypoints:
+        assert np.linalg.norm(position - previous) <= 0.04 + 1e-9
+        assert np.max(np.abs(target[:7] - joints[:7])) <= 0.65
+        np.testing.assert_array_equal(target[-2:], current[-2:])
+        actual_xyz, actual_rpy = model.pose(target)
+        np.testing.assert_allclose(actual_xyz, position, atol=0.003)
+        np.testing.assert_allclose(actual_rpy, orientation, atol=0.02)
+        previous, joints = position, target
+    np.testing.assert_allclose(previous, xyz, atol=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("case", "digest", "origin"),
+    [
+        (
+            "agx8000__ep_0141f9b64562e6cdbfae",
+            "51a267470319febd63b2c2a0f6f4392b6e0e142ce0a62ae470a64d8e2ac2bce9",
+            [0.0, 0.35, 0.0],
+        ),
+        (
+            "agx8000__ep_1a73ebb50dbc1711ed03",
+            "afa18743565668046d5304270f544efb6818e05165d0839a965293f8d4ed6598",
+            [0.0, -0.05, 0.5],
+        ),
+    ],
+)
+def test_default_piper_uses_shared_mounting_frame(tmp_path, case, digest, origin):
+    path, _, meta = _fixture(tmp_path)
+    urdf = path.with_name("model.urdf")
+    urdf.write_text(urdf.read_text().replace('"link0"', '"arm_base"'))
+    meta["joint_names"] = [
+        f"{side}_joint{i}" for side in ("left", "right") for i in range(1, 9)
+    ]
+    meta.update(case=case, archive_sha256=digest, piper_urdf=str(urdf))
+    model = RoboUniverseKinematics.from_default(meta, np.zeros(16))
+    assert model is not None
+    np.testing.assert_allclose(model.frame.origin, origin)
+    np.testing.assert_allclose(model.frame.rotation[:, 0], [0, -1, 0], atol=1e-9)
+    np.testing.assert_allclose(model.frame.rotation[:, 1], [1, 0, 0], atol=1e-9)
+
+
+def test_mounting_frame_requires_forward_for_opposed_arms(tmp_path):
+    path, cfg, meta = _fixture(tmp_path)
+    cfg["arms"]["left"]["mount_quat_wxyz"] = [1, 0, 0, 0]
+    cfg["arms"]["right"]["mount_quat_wxyz"] = [0, 0, 0, 1]
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="Nonparallel arm mounts"):
+        RoboUniverseKinematics.from_config(path, meta)
+
+    cfg["forward_in_world"] = [0, -1, 0]
+    path.write_text(json.dumps(cfg))
+    model = RoboUniverseKinematics.from_config(path, meta)
+    np.testing.assert_allclose(model.frame.origin, [0, 0, 0.4])
+    np.testing.assert_allclose(model.frame.rotation[:, 0], [0, -1, 0])
+    np.testing.assert_allclose(model.frame.rotation[:, 1], [1, 0, 0])
+
+
+def test_waypoint_plan_rejects_a_joint_branch_jump(tmp_path, monkeypatch):
+    path, _, meta = _fixture(tmp_path, "franka")
+    model = RoboUniverseKinematics.from_config(path, meta)
+    current = np.zeros(9)
+
+    def jump(self, q, arm, xyz, rpy):
+        target = q.copy()
+        target[4] += 1.6
+        return target
+
+    monkeypatch.setattr(RoboUniverseKinematics, "move", jump)
+    xyz, rpy = model.pose(current)
+    with pytest.raises(ValueError, match="discontinuous joint change"):
+        model.waypoints(current, None, xyz + [0.03, 0, 0], rpy)

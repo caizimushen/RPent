@@ -76,7 +76,17 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         print(f"{case}: opened in {time.monotonic() - started:.1f} s", flush=True)
         initial = json.loads(opened["initial_observation"])
         state = initial["state"]
-        assert len(state["joint_position"]) == joint_count
+        initial_joints = host._env.get_obs()["joint_position"].copy()
+        assert len(initial_joints) == joint_count
+        for field in (
+            "arms",
+            "joint_position",
+            "joint_names",
+            "joint_units",
+            "action_lower",
+            "action_upper",
+        ):
+            assert field not in state
         assert state["env_steps"] == 0
         assert opened["init_state_id"] == 0
         assert opened["finalize_on_exit"] is True
@@ -92,9 +102,8 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
             # The drawer reference starts with the gripper closing around its handle.
             action = {"action": "set_gripper", "opening": 0.3}
         else:
-            arms = state.get("arms")
-            arm = "left" if arms else None
-            measured = (arms[arm] if arms else state)["pose"]["xyz"]
+            arm = "left" if "left" in state else None
+            measured = (state[arm] if arm else state)["pose"]["xyz"]
             target = [measured[0], measured[1], measured[2] + 1.2]
             action = {"action": "move_to", "xyz": target}
             if arm:
@@ -106,7 +115,7 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         assert final["env_steps"] >= 1
         assert feedback["results"][0]["status"] == "reached", feedback
         if action["action"] == "move_to":
-            actual = (final["arms"][arm] if arm else final)["pose"]["xyz"]
+            actual = (final[arm] if arm else final)["pose"]["xyz"]
             assert abs(actual[2] - target[2]) <= 0.5
         else:
             assert abs(final["opening"] - action["opening"]) <= 0.051
@@ -128,7 +137,7 @@ def test_robouniverse_native_episode(case, joint_count, tmp_path):
         warm_state = json.loads(warm["initial_observation"])["state"]
         assert not warm["done"] and warm_state["env_steps"] == 0
         np.testing.assert_allclose(
-            warm_state["joint_position"], state["joint_position"], atol=0.003
+            host._env.get_obs()["joint_position"], initial_joints, atol=0.003
         )
         print(f"{case}: same-process reset in {time.monotonic() - restart:.2f} s")
         second = host.execute({"name": "finish", "arguments": {}, "finalize": True})

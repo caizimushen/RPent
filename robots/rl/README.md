@@ -129,7 +129,10 @@ python -m robots.rl.server serve --env robouniverse --workers 1 --gpus 0 \
 Open a case with `"task":{"environment":"robouniverse","case":"000350_drawer_slide","seed":0}`.
 The opening observation supplies the external and wrist RGB images and measured
 joint positions. When the robot mount is calibrated, the default tools are
-`move_to` and `set_gripper`, with TCP positions in world-frame centimetres.
+`move_to` and `set_gripper`, with TCP positions in mounting-frame centimetres.
+The origin is the single base or the midpoint of the two bases. +X points
+forward, +Y points left and +Z points up. Nonparallel dual-arm mounts require
+an explicit `forward_in_world` in the calibration.
 RPent checks live USD link poses against its Franka chain or the case's
 materialized AgileX URDF. For cases that hide the live stage, built-in mounts
 apply to matching archive digests. Use `ROBOUNIVERSE_KINEMATICS_DIR/<case>.json`
@@ -139,6 +142,9 @@ Use `task.control_space=cartesian` to require calibrated control for training.
 The default `auto` uses native joints when calibration is unavailable. Use
 `task.control_space=joints` to replay raw joint targets. With SAM3 configured,
 `segment` returns a 2D mask ID and image-space box. Back-projection requires RGB-D.
+
+Long Cartesian moves follow bounded TCP waypoints. A blocked closing command returns the measured opening
+after it settles, so a following lift can continue in the same action batch.
 
 In joint mode, `task.joint_target_ticks` defaults to `1`. Set it to `4` to
 hold each target for up to four control ticks and stop early when every

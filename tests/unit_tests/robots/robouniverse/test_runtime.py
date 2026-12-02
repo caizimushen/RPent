@@ -121,7 +121,9 @@ class Backend:
         return {"files": ["steps.txt"]}
 
     def close(self):
-        pass
+        if os.environ.get("RPENT_FIXTURE_SLOW_SHUTDOWN") == "1":
+            import time
+            time.sleep(30)
 
 def create_backend(*, workspace, runtime_root, device):
     assert device == 4
@@ -262,6 +264,7 @@ def test_grader_exception_cannot_be_treated_as_task_failure(
 ) -> None:
     """A failed grader is an infrastructure error that is not run twice."""
     monkeypatch.setenv("RPENT_FIXTURE_FAIL_GRADING", "1")
+    monkeypatch.setenv("RPENT_FIXTURE_SLOW_SHUTDOWN", "1")
     session = RoboUniverseSession(
         {"case": "sample", "seed": 0}, 2, **episode_files["runtime"]
     )
@@ -272,6 +275,7 @@ def test_grader_exception_cannot_be_treated_as_task_failure(
             ):
                 session.finish()
         assert episode_files["grading_log"].read_text() == "grader\n"
+        assert session.reusable_case is None
     finally:
         session.close()
 

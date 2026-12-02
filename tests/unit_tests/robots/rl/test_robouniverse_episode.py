@@ -256,17 +256,22 @@ def test_cartesian_move_reports_measured_error_and_consumed_steps(
         frame = Coordinates(np.zeros(3), np.eye(3))
 
         def pose(self, q, arm):
-            return np.array([0.3 if q[0] else 0.21, 0.0, 0.05]), np.zeros(3)
+            return np.array([0.21 + q[0], 0.0, 0.05]), np.zeros(3)
 
         def opening(self, q, arm):
             return 1.0
 
-        def move(self, q, arm, xyz_m, rpy_rad):
+        def waypoints(self, q, arm, xyz_m, rpy_rad):
             assert arm == "right"
             np.testing.assert_allclose(xyz_m, [0.3, 0.0, 0.05])
-            target = q.copy()
-            target[0] = 0.1
-            return target
+            waypoints = []
+            for offset in (0.03, 0.06, 0.09):
+                target = q.copy()
+                target[0] = offset
+                waypoints.append(
+                    (np.array([0.21 + offset, 0.0, 0.05]), rpy_rad, target)
+                )
+            return waypoints
 
     def make_calibration(path, meta):
         assert path.name == "fixture.json"
@@ -289,7 +294,16 @@ def test_cartesian_move_reports_measured_error_and_consumed_steps(
         assert "move_to" in opened["system_prompt"]
         initial = json.loads(opened["initial_observation"])
         assert initial["coordinates"]["units"]["position"] == "centimetres"
-        assert initial["state"]["arms"]["right"]["pose"]["xyz"] == [21.0, 0.0, 5.0]
+        assert initial["state"]["right"]["pose"]["xyz"] == [21.0, 0.0, 5.0]
+        assert "left" in initial["state"] and "arms" not in initial["state"]
+        for field in (
+            "joint_position",
+            "joint_names",
+            "joint_units",
+            "action_lower",
+            "action_upper",
+        ):
+            assert field not in initial["state"]
         command = {"action": "move_to", "arm": "right", "xyz": [30.0, 0.0, 5.0]}
         move = _call(host, "execute_actions", actions=[command, command])
         result = json.loads(move["text"])
@@ -304,7 +318,7 @@ def test_cartesian_move_reports_measured_error_and_consumed_steps(
             assert result["executed_count"] == 2
             assert first["status"] == "reached"
             assert first["position_error_cm"] == 0.0
-            assert first["env_steps_consumed"] == env.observation_step == 1
+            assert first["env_steps_consumed"] == env.observation_step == 3
             assert result["results"][1]["env_steps_consumed"] == 0
     finally:
         host.close()
@@ -498,3 +512,72 @@ def test_evaluator_can_grade_once_independently_of_finish_confirmation():
             assert env.grades == 1
     finally:
         host.close()
+
+
+def test_grasp_settles_then_continues_to_the_next_batch_action(monkeypatch):
+    from robots.rl.envs.robouniverse import RoboUniverseRLPrimitives
+    from robots.rl.geometry import Coordinates
+
+    class Calibration:
+        arms = ("arm",)
+        frame = Coordinates(np.zeros(3), np.eye(3))
+
+        def pose(self, q, arm):
+            return np.array([0.012349, -0.002344, 0.12 + q[0]]), np.array(
+                [0.12349, 0, 0]
+            )
+
+        def opening(self, q, arm):
+            return float(q[-2])
+
+        def gripper(self, q, arm, opening):
+            target = q.copy()
+            target[-2] = opening
+            return target
+
+        def waypoints(self, q, arm, xyz_m, rpy_rad):
+            target = q.copy()
+            target[0] = xyz_m[2] - 0.12
+            return [(xyz_m, rpy_rad, target)]
+
+    monkeypatch.setattr(
+        RoboUniverseRLPrimitives,
+        "_load_calibration",
+        staticmethod(lambda _meta, _joints: Calibration()),
+    )
+
+    class Contact(FakeRoboUniverse):
+        def step_joints(self, target):
+            target = np.asarray(target).copy()
+            target[-2] = max(target[-2], 0.34)
+            return super().step_joints(target)
+
+    env = Contact()
+    env.q[-2] = 0.81234
+    host, opened = _host(env)
+    try:
+        state = json.loads(opened["initial_observation"])["state"]
+        assert state["pose"]["xyz"] == [1.23, -0.23, 12.0]
+        assert state["pose"]["orientation_rpy"] == [0.123, 0.0, 0.0]
+        assert state["opening"] == 0.812
+        assert "joint_position" not in state
+        reply = _call(
+            host,
+            "execute_actions",
+            actions=[
+                {"action": "set_gripper", "opening": 0.0},
+                {"action": "move_to", "xyz": [1.23, -0.23, 15.0]},
+            ],
+        )
+        assert reply["infrastructure_error"] is None
+        data = json.loads(reply["text"])
+        assert data["stop_reason"] is None and data["executed_count"] == 2
+        grasp, lift = data["results"]
+        assert grasp["status"] == "partial" and grasp["reason"] == "opening_differs"
+        assert grasp["env_steps_consumed"] == 5 and grasp["opening"] == 0.34
+        assert (
+            lift["status"] == "reached"
+            and data["final_state"]["pose"]["xyz"][2] == 15.0
+        )
+    finally:
+        host.shutdown()
