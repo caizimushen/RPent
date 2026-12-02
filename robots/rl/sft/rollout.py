@@ -204,6 +204,7 @@ async def run_episode(
                     str(output_dir) if (record_artifacts and output_dir) else None
                 ),
                 max_infra_retries=max_infra_retries,
+                open_timeout_s=max(float(request_timeout_s), 1800.0),
             )
         except SimPoolClientError as exc:
             raise InfraEpisodeError(str(exc), kind="env_setup") from exc

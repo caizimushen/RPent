@@ -76,6 +76,7 @@ class SimPoolClient:
         output_dir: str | None = None,
         max_infra_retries: int = 0,
         retry_base_s: float = 2.0,
+        open_timeout_s: float | None = None,
     ) -> tuple[dict[str, Any], list[bytes]]:
         """Open a simulator session with ``fallback_seeds`` and optional infra retries."""
         base_seed = task.get("seed", task.get("init_state_id"))
@@ -83,6 +84,11 @@ class SimPoolClient:
         env_name = str(task.get("environment") or "")
         url = f"{endpoint.rstrip('/')}/sessions/open"
         last_exc: Exception | None = None
+        post_kwargs: dict[str, Any] = {}
+        if open_timeout_s is not None:
+            post_kwargs["timeout"] = httpx.Timeout(
+                connect=30.0, read=float(open_timeout_s), write=120.0, pool=60.0
+            )
 
         for infra_attempt in range(max_infra_retries + 1):
             for seed in seeds:
@@ -111,6 +117,7 @@ class SimPoolClient:
                         url,
                         json=payload,
                         headers={"Accept": BINARY_EXECUTE_MEDIA_TYPE},
+                        **post_kwargs,
                     )
                     if resp.status_code >= 400:
                         raise httpx.HTTPStatusError(
@@ -125,8 +132,13 @@ class SimPoolClient:
                 await asyncio.sleep(_retry_delay_s(infra_attempt, base_s=retry_base_s))
 
         label = task.get("task_name") or task.get("suite") or env_name or "unknown"
+        err_detail = (
+            f"{type(last_exc).__name__}: {last_exc}"
+            if last_exc is not None
+            else "unknown error"
+        )
         raise SimPoolClientError(
-            f"SimPoolServer open failed for {label}: {last_exc}",
+            f"SimPoolServer open failed for {label}: {err_detail}",
             kind="env_setup",
         ) from last_exc
 
@@ -159,7 +171,7 @@ class SimPoolClient:
             return _decode_binary_or_json_images(resp)
         except (httpx.HTTPError, OSError, ValueError) as exc:
             raise SimPoolClientError(
-                f"SimPoolServer execute failed ({name}): {exc}",
+                f"SimPoolServer execute failed ({name}): {type(exc).__name__}: {exc}",
                 kind="tool_infrastructure",
             ) from exc
 

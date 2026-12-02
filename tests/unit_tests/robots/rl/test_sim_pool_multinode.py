@@ -733,3 +733,91 @@ def test_sim_pool_router_cross_host_failover_and_cooldown() -> None:
             await router.shutdown()
 
     asyncio.run(_run())
+
+
+def test_sim_pool_router_cohort_busy_cross_host_probe_and_affinity() -> None:
+    """Cohort-busy 503 probes peer hosts without cooldown and retries until a host drains."""
+    key1 = SimPoolRouter._affinity_key(
+        {
+            "task": {
+                "environment": "robodojo",
+                "task_name": "align_blocks",
+                "layout": 2,
+                "seed": 1,
+            }
+        }
+    )
+    key2 = SimPoolRouter._affinity_key(
+        {
+            "task": {
+                "environment": "robodojo",
+                "task_name": "align_blocks",
+                "layout": 2,
+                "seed": 0,
+            }
+        }
+    )
+    assert key1 != key2
+
+    calls: list[tuple[str, str | None]] = []
+
+    class _CohortBusyTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            host = f"http://{request.url.host}:{request.url.port}"
+            if request.url.path == "/health":
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "workers_target": 64,
+                        "workers_total": 64,
+                        "workers_idle": 0,
+                        "slots_per_worker": 8,
+                    },
+                )
+            if request.url.path == "/sessions/open":
+                calls.append((host, request.headers.get("x-simpool-acquire-timeout-s")))
+                # Round 1: both hosts cohort-busy; Round 2: host-b drains and accepts.
+                if len(calls) <= 2 or host == "http://host-a:28563":
+                    return httpx.Response(
+                        503,
+                        json={
+                            "detail": "SimPoolManager(robodojo) cohort busy: no idle worker or matching cohort"
+                        },
+                    )
+                return httpx.Response(200, json={"session_id": "cohort-ok-b"})
+            return httpx.Response(200, json={"closed": True})
+
+    router = SimPoolRouter(
+        environment="robodojo",
+        backends=["http://host-a:28563", "http://host-b:28563"],
+        failover_cooldown_s=30.0,
+        cohort_acquire_timeout_s=0.5,
+        cohort_retry_sleep_s=0.02,
+    )
+
+    async def _run() -> None:
+        router._client = httpx.AsyncClient(transport=_CohortBusyTransport())
+        try:
+            await router.health()
+            opened = await router.open_session(
+                {
+                    "task": {
+                        "environment": "robodojo",
+                        "task_name": "build_tower",
+                        "layout": 0,
+                        "seed": 0,
+                    }
+                }
+            )
+            assert opened["session_id"] == "cohort-ok-b"
+            assert len(calls) >= 3
+            assert all(hdr == "0.5" for _, hdr in calls)
+            # Cohort-busy probes must NOT cool down or mark healthy hosts unhealthy.
+            assert router._failovers == 0
+            assert not router._unhealthy
+            assert router._cooldown_until["http://host-a:28563"] == 0.0
+        finally:
+            await router.shutdown()
+
+    asyncio.run(_run())

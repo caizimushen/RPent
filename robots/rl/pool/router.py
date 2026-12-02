@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import random
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -36,9 +37,15 @@ from rpent.utils.logging import get_logger
 
 logger = get_logger("rl_sim_pool")
 
+_COHORT_ACQUIRE_HEADER = "X-SimPool-Acquire-Timeout-S"
+
 
 def _wants_binary(accept: str) -> bool:
     return BINARY_EXECUTE_MEDIA_TYPE in accept or "application/octet-stream" in accept
+
+
+def _is_cohort_busy_503(status_code: int, detail: str) -> bool:
+    return status_code == 503 and "cohort busy:" in detail.lower()
 
 
 class SimPoolRouter:
@@ -51,6 +58,8 @@ class SimPoolRouter:
         backends: Sequence[str],
         request_timeout_s: float = 1800.0,
         failover_cooldown_s: float = 10.0,
+        cohort_acquire_timeout_s: float = 1.5,
+        cohort_retry_sleep_s: float = 2.5,
     ) -> None:
         if not backends:
             raise ValueError("SimPoolRouter requires at least one backend URL")
@@ -58,6 +67,8 @@ class SimPoolRouter:
         self.backends = [url.rstrip("/") for url in backends]
         self.request_timeout_s = request_timeout_s
         self.failover_cooldown_s = max(0.0, float(failover_cooldown_s))
+        self.cohort_acquire_timeout_s = max(0.0, float(cohort_acquire_timeout_s))
+        self.cohort_retry_sleep_s = max(0.0, float(cohort_retry_sleep_s))
         self._client: Any = None
         self._capacity: dict[str, int] = dict.fromkeys(self.backends, 1)
         self._reserved: dict[str, int] = dict.fromkeys(self.backends, 0)
@@ -149,8 +160,16 @@ class SimPoolRouter:
         name = task.get("task_name") or task.get("task")
         if name is None:
             return None
+        env = str(task.get("environment") or "")
         parts = [str(task.get("suite") or ""), str(name)]
-        if "layout" in task:
+        if env == "robodojo":
+            parts.append(str(task.get("env_cfg_type") or "arx_x5"))
+            parts.append(f"l={task.get('layout', 0)}")
+            parts.append(f"s={task.get('seed', 0)}")
+            parts.append(f"r={int(bool(task.get('random', False)))}")
+        elif env == "robotwin":
+            parts.append(str(task.get("task_config") or "demo_randomized"))
+        elif "layout" in task:
             parts.append(f"l={task['layout']}")
         return "|".join(parts)
 
@@ -204,129 +223,182 @@ class SimPoolRouter:
         self, payload: dict[str, Any], *, is_disconnected=None, accept: str = ""
     ) -> Any:
         assert self._client is not None
+        open_started = time.monotonic()
         tried: set[str] = set()
+        cohort_busy_backends: set[str] = set()
         last_exc: HTTPException | None = None
 
-        while len(tried) < len(self.backends):
-            backend = self._pick_backend(exclude=tried, payload=payload)
-            tried.add(backend)
-            self._reserved[backend] += 1
-            pending = asyncio.create_task(
-                self._client.post(
-                    f"{backend}/sessions/open",
-                    json=payload,
-                    headers={"Accept": BINARY_EXECUTE_MEDIA_TYPE},
+        while True:
+            while len(tried) < len(self.backends):
+                backend = self._pick_backend(exclude=tried, payload=payload)
+                tried.add(backend)
+                self._reserved[backend] += 1
+                req_headers = {"Accept": BINARY_EXECUTE_MEDIA_TYPE}
+                if (
+                    len(self.backends) > 1
+                    and backend in self._cohort_backends
+                    and self.cohort_acquire_timeout_s > 0.0
+                ):
+                    req_headers[_COHORT_ACQUIRE_HEADER] = str(
+                        self.cohort_acquire_timeout_s
+                    )
+                pending = asyncio.create_task(
+                    self._client.post(
+                        f"{backend}/sessions/open",
+                        json=payload,
+                        headers=req_headers,
+                    )
                 )
-            )
-            failover_reason: str | None = None
-            mark_unhealthy = False
-            try:
+                failover_reason: str | None = None
+                mark_unhealthy = False
+                is_cohort_busy = False
                 try:
-                    while is_disconnected is not None and not pending.done():
-                        await asyncio.wait({pending}, timeout=0.25)
-                        if (
-                            not pending.done()
-                            and await is_disconnected()
-                            and not pending.done()
-                        ):
-                            raise HTTPException(499, "Client disconnected during open")
-                    resp = await pending
-                except httpx.TransportError as exc:
-                    logger.warning(
-                        "SimPoolRouter(%s) transport error opening session on %s: %s",
-                        self.environment,
-                        backend,
-                        exc,
-                    )
-                    last_exc = HTTPException(
-                        status_code=503,
-                        detail=f"Backend {backend} transport error on open: {exc}",
-                    )
-                    failover_reason = f"transport error: {exc}"
-                    mark_unhealthy = True
-                else:
-                    if resp.status_code >= 400:
-                        if _is_retryable_open_http_error(resp.status_code, resp.text):
-                            last_exc = HTTPException(
-                                status_code=resp.status_code, detail=resp.text
-                            )
-                            failover_reason = f"HTTP {resp.status_code}"
-                        else:
-                            raise HTTPException(
-                                status_code=resp.status_code, detail=resp.text
-                            )
+                    try:
+                        while is_disconnected is not None and not pending.done():
+                            await asyncio.wait({pending}, timeout=0.25)
+                            if (
+                                not pending.done()
+                                and await is_disconnected()
+                                and not pending.done()
+                            ):
+                                raise HTTPException(
+                                    499, "Client disconnected during open"
+                                )
+                        resp = await pending
+                    except httpx.TransportError as exc:
+                        logger.warning(
+                            "SimPoolRouter(%s) transport error opening session on %s: %s",
+                            self.environment,
+                            backend,
+                            exc,
+                        )
+                        last_exc = HTTPException(
+                            status_code=503,
+                            detail=f"Backend {backend} transport error on open: {exc}",
+                        )
+                        failover_reason = f"transport error: {exc}"
+                        mark_unhealthy = True
                     else:
-                        self._unhealthy.discard(backend)
-                        is_binary = BINARY_EXECUTE_MEDIA_TYPE in resp.headers.get(
-                            "content-type", ""
-                        )
-                        meta = (
-                            peek_execute_meta(resp.content)
-                            if is_binary
-                            else resp.json()
-                        )
-                        sid = str(meta["session_id"])
-                        if is_disconnected is not None and await is_disconnected():
-                            await self._client.post(
-                                f"{backend}/sessions/{sid}/close", json={}
+                        if resp.status_code >= 400:
+                            if _is_cohort_busy_503(resp.status_code, resp.text):
+                                last_exc = HTTPException(
+                                    status_code=resp.status_code, detail=resp.text
+                                )
+                                is_cohort_busy = True
+                                cohort_busy_backends.add(backend)
+                            elif _is_retryable_open_http_error(
+                                resp.status_code, resp.text
+                            ):
+                                last_exc = HTTPException(
+                                    status_code=resp.status_code, detail=resp.text
+                                )
+                                failover_reason = f"HTTP {resp.status_code}"
+                            else:
+                                raise HTTPException(
+                                    status_code=resp.status_code, detail=resp.text
+                                )
+                        else:
+                            self._unhealthy.discard(backend)
+                            is_binary = BINARY_EXECUTE_MEDIA_TYPE in resp.headers.get(
+                                "content-type", ""
                             )
-                            raise HTTPException(499, "Client disconnected during open")
-                        self._sessions[sid] = (backend, payload.get("cohort_id"))
-                        if is_binary:
+                            meta = (
+                                peek_execute_meta(resp.content)
+                                if is_binary
+                                else resp.json()
+                            )
+                            sid = str(meta["session_id"])
+                            if is_disconnected is not None and await is_disconnected():
+                                await self._client.post(
+                                    f"{backend}/sessions/{sid}/close", json={}
+                                )
+                                raise HTTPException(
+                                    499, "Client disconnected during open"
+                                )
+                            self._sessions[sid] = (backend, payload.get("cohort_id"))
+                            if is_binary:
+                                if _wants_binary(accept):
+                                    return Response(
+                                        content=resp.content,
+                                        status_code=resp.status_code,
+                                        media_type=BINARY_EXECUTE_MEDIA_TYPE,
+                                    )
+                                unpacked_meta, images = unpack_execute_response(
+                                    resp.content
+                                )
+                                unpacked_meta["images_b64"] = [
+                                    base64.b64encode(img).decode("ascii")
+                                    for img in images
+                                ]
+                                return unpacked_meta
                             if _wants_binary(accept):
+                                images = [
+                                    base64.b64decode(b64)
+                                    for b64 in meta.pop("images_b64", [])
+                                ]
                                 return Response(
-                                    content=resp.content,
+                                    content=pack_execute_response(meta, images),
                                     status_code=resp.status_code,
                                     media_type=BINARY_EXECUTE_MEDIA_TYPE,
                                 )
-                            unpacked_meta, images = unpack_execute_response(
-                                resp.content
-                            )
-                            unpacked_meta["images_b64"] = [
-                                base64.b64encode(img).decode("ascii") for img in images
-                            ]
-                            return unpacked_meta
-                        if _wants_binary(accept):
-                            images = [
-                                base64.b64decode(b64)
-                                for b64 in meta.pop("images_b64", [])
-                            ]
-                            return Response(
-                                content=pack_execute_response(meta, images),
-                                status_code=resp.status_code,
-                                media_type=BINARY_EXECUTE_MEDIA_TYPE,
-                            )
-                        return meta
-            except BaseException:
-                self._reserved[backend] = max(0, self._reserved[backend] - 1)
-                raise
-            finally:
-                if not pending.done():
-                    pending.cancel()
-                    await asyncio.gather(pending, return_exceptions=True)
+                            return meta
+                except BaseException:
+                    self._reserved[backend] = max(0, self._reserved[backend] - 1)
+                    raise
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
 
-            # Retryable backend failure: release reservation, cool down, failover.
-            self._reserved[backend] = max(0, self._reserved[backend] - 1)
-            if mark_unhealthy:
-                self._unhealthy.add(backend)
-            if self.failover_cooldown_s > 0.0:
-                self._cooldown_until[backend] = (
-                    time.monotonic() + self.failover_cooldown_s
+                # Retryable backend failure or cohort-busy probe: release reservation.
+                self._reserved[backend] = max(0, self._reserved[backend] - 1)
+                if is_cohort_busy:
+                    continue
+                if mark_unhealthy:
+                    self._unhealthy.add(backend)
+                if self.failover_cooldown_s > 0.0:
+                    self._cooldown_until[backend] = (
+                        time.monotonic() + self.failover_cooldown_s
+                    )
+                if len(tried) < len(self.backends):
+                    self._failovers += 1
+                    logger.warning(
+                        "SimPoolRouter(%s) failing over open from %s (%s) to another backend",
+                        self.environment,
+                        backend,
+                        failover_reason,
+                    )
+                    continue
+                break
+
+            # If at least one healthy backend reported cohort-busy (all workers
+            # currently pinned by other tasks), wait briefly and re-probe across
+            # all backends so we catch the first worker drain on ANY host.
+            remaining_s = (
+                self.request_timeout_s - (time.monotonic() - open_started) - 5.0
+            )
+            if cohort_busy_backends and remaining_s > 0.0:
+                sleep_s = (
+                    min(
+                        remaining_s,
+                        self.cohort_retry_sleep_s * random.uniform(0.8, 1.2),
+                    )
+                    if self.cohort_retry_sleep_s > 0.0
+                    else 0.0
                 )
-            if len(tried) < len(self.backends):
-                self._failovers += 1
-                logger.warning(
-                    "SimPoolRouter(%s) failing over open from %s (%s) to another backend",
-                    self.environment,
-                    backend,
-                    failover_reason,
-                )
+                deadline = time.monotonic() + sleep_s
+                while time.monotonic() < deadline:
+                    if is_disconnected is not None and await is_disconnected():
+                        raise HTTPException(499, "Client disconnected during open")
+                    await asyncio.sleep(
+                        min(0.25, max(0.0, deadline - time.monotonic()))
+                    )
+                tried.clear()
+                cohort_busy_backends.clear()
                 continue
+
             assert last_exc is not None
             raise last_exc
-
-        assert last_exc is not None
-        raise last_exc
 
     async def execute(
         self, session_id: str, raw_body: bytes, accept: str

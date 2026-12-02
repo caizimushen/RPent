@@ -116,9 +116,20 @@ def create_app(manager: SimPoolManager) -> FastAPI:
 
     @app.post("/sessions/open")
     async def open_session(req: OpenRequest, request: Request):
+        acquire_timeout_s: float | None = None
+        raw_timeout = request.headers.get("x-simpool-acquire-timeout-s")
+        if raw_timeout:
+            try:
+                parsed = float(raw_timeout)
+                if parsed > 0:
+                    acquire_timeout_s = parsed
+            except ValueError:
+                pass
         try:
             result = await manager.open_session(
-                req.model_dump(), is_disconnected=request.is_disconnected
+                req.model_dump(),
+                is_disconnected=request.is_disconnected,
+                acquire_timeout_s=acquire_timeout_s,
             )
         except asyncio.CancelledError:
             raise HTTPException(status_code=499, detail="Client disconnected")
