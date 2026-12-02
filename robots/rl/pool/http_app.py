@@ -41,6 +41,7 @@ class OpenRequest(BaseModel):
     include_jaw_mm: bool = False
     record_artifacts: bool = False
     output_dir: str | None = None
+    sim2real: dict[str, Any] | None = None
 
 
 class ExecuteRequest(BaseModel):

@@ -113,9 +113,6 @@ simulators:
       VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
       RPENT_ISAAC_KIT_ARGS: >-
         --/rtx/verifyDriverVersion/enabled=false
-        --/ngx/enabled=false
-        --/rtx/post/aa/op=0
-        --/rtx-transient/dlssg/enabled=false
         --/app/extensions/registryEnabled=false
         --/persistent/isaac/asset_root/default=/path/to/rpent_ppo/assets/isaac_nucleus/Assets/Isaac/5.0
         --/persistent/isaac/asset_root/cloud=/path/to/rpent_ppo/assets/isaac_nucleus/Assets/Isaac/5.0
@@ -139,9 +136,6 @@ simulators:
       VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
       RPENT_ISAAC_KIT_ARGS: >-
         --/rtx/verifyDriverVersion/enabled=false
-        --/ngx/enabled=false
-        --/rtx/post/aa/op=0
-        --/rtx-transient/dlssg/enabled=false
         --/app/extensions/registryEnabled=false
         --/persistent/isaac/asset_root/default=/path/to/rpent_ppo/assets/isaac_nucleus/Assets/Isaac/5.0
         --/persistent/isaac/asset_root/cloud=/path/to/rpent_ppo/assets/isaac_nucleus/Assets/Isaac/5.0

@@ -409,9 +409,11 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
         "robocasa": ((1024, 1024), (512, 512), False, 51.0),
         "metaworld": ((1024, 1024), (512, 512), False, 35.3),
         "maniskill": ((768, 1024), (384, 512), False, 36.0),
-        "robolab": ((720, 1280), (432, 768), False, 64.2),
-        "robotwin": ((240, 320), (240, 320), True, {"left": 22.4, "right": 58.1}),
-        "robodojo": ((480, 640), (480, 640), True, {"left": 18.0, "right": 88.0}),
+        "robolab": ((432, 768), (360, 640), False, 64.2),
+        "robotwin": ((480, 640), (384, 512), True, {"left": 22.4, "right": 58.1}),
+        "robodojo": ((480, 640), (384, 512), True, {"left": 18.0, "right": 88.0}),
+        "real_franka": ((480, 640), (384, 512), False, 52.0),
+        "real_dual_franka": ((480, 640), (384, 512), True, {"left": 40.0, "right": 60.0}),
     }
 
     for env_name, (native_hw, expected_hw, is_dual, expected_jaw) in env_specs.items():
@@ -444,15 +446,14 @@ def test_harness_v2_f1_f2_f3_f5_toolkit_across_all_envs(monkeypatch):
                 self._capture_calls = 0
 
             def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-                if env_name == "robolab":
-                    if (
-                        self.display_size is None
-                        or max(native_shape) <= self.display_size
-                    ):
-                        return native_shape
-                    h, w = native_shape
-                    scale = self.display_size / max(native_shape)
-                    return max(1, round(h * scale)), max(1, round(w * scale))
+                if env_name in {
+                    "robolab",
+                    "robotwin",
+                    "robodojo",
+                    "real_franka",
+                    "real_dual_franka",
+                }:
+                    return self._aspect_display_shape(native_shape)
                 return super()._display_shape(native_shape)
 
             def _refresh_coordinates(self):

@@ -242,21 +242,75 @@ def metric_depth(depth: np.ndarray, camera_meta: dict[str, Any]) -> np.ndarray:
     return near / (1.0 - buffer * (1.0 - near / far))
 
 
+def camera_intrinsics_extrinsics(
+    camera_meta: dict[str, Any],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Resolve OpenCV ``(3x3 K, 4x4 cam2world)`` from either OpenCV or USD camera metadata."""
+    if "intrinsic_K" in camera_meta:
+        intrinsic = np.asarray(camera_meta["intrinsic_K"], dtype=np.float64)
+    elif "intrinsic_matrix" in camera_meta:
+        intrinsic = np.asarray(camera_meta["intrinsic_matrix"], dtype=np.float64)
+    else:
+        raise KeyError("camera_meta must provide intrinsic_K or intrinsic_matrix")
+
+    if "extrinsic_cam2world" in camera_meta:
+        extrinsic = np.asarray(camera_meta["extrinsic_cam2world"], dtype=np.float64)
+    elif "camera_to_world" in camera_meta:
+        # USD (+X right, +Y up, -Z forward) -> OpenCV (+X right, +Y down, +Z forward)
+        extrinsic = np.asarray(camera_meta["camera_to_world"], dtype=np.float64) @ np.diag(
+            [1.0, -1.0, -1.0, 1.0]
+        )
+    else:
+        raise KeyError("camera_meta must provide extrinsic_cam2world or camera_to_world")
+    return intrinsic, extrinsic
+
+
+def back_project_pixels(
+    depth_m: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    camera_meta: dict[str, Any],
+) -> np.ndarray:
+    """Back-project only the queried ``(rows, cols)`` pixels from metric depth to world xyz."""
+    rows_i = np.asarray(rows, dtype=np.intp).reshape(-1)
+    cols_i = np.asarray(cols, dtype=np.intp).reshape(-1)
+    if rows_i.size == 0:
+        return np.empty((0, 3), dtype=np.float64)
+    z = np.asarray(depth_m[rows_i, cols_i], dtype=np.float64)
+    intrinsic, extrinsic = camera_intrinsics_extrinsics(camera_meta)
+    fx, fy = float(intrinsic[0, 0]), float(intrinsic[1, 1])
+    cx, cy = float(intrinsic[0, 2]), float(intrinsic[1, 2])
+    x = (cols_i - cx) * z / fx
+    y = (rows_i - cy) * z / fy
+    cam = np.column_stack((x, y, z))
+    out = cam @ extrinsic[:3, :3].T + extrinsic[:3, 3]
+    invalid = ~np.isfinite(z) | (z <= 0.0)
+    if invalid.any():
+        out[invalid] = np.nan
+    return out
+
+
 def world_from_depth(depth_m: np.ndarray, camera_meta: dict[str, Any]) -> np.ndarray:
-    """Back-project a metric depth image to world-frame points."""
-    intrinsic = np.asarray(camera_meta["intrinsic_K"], dtype=np.float64)
-    extrinsic = np.asarray(camera_meta["extrinsic_cam2world"], dtype=np.float64)
-    rows, cols = np.mgrid[0 : depth_m.shape[0], 0 : depth_m.shape[1]]
-    camera_points = np.stack(
-        [
-            (cols - intrinsic[0, 2]) * depth_m / intrinsic[0, 0],
-            (rows - intrinsic[1, 2]) * depth_m / intrinsic[1, 1],
-            depth_m,
-            np.ones_like(depth_m),
-        ],
-        axis=-1,
-    )
-    return (camera_points @ extrinsic.T)[..., :3]
+    """Back-project a full metric depth image to world-frame points without float64 mgrid peaks."""
+    z = np.asarray(depth_m, dtype=np.float32)
+    h, w = z.shape[:2]
+    intrinsic, extrinsic = camera_intrinsics_extrinsics(camera_meta)
+    fx, fy = np.float32(intrinsic[0, 0]), np.float32(intrinsic[1, 1])
+    cx, cy = np.float32(intrinsic[0, 2]), np.float32(intrinsic[1, 2])
+    cols = (np.arange(w, dtype=np.float32) - cx) / fx
+    rows = (np.arange(h, dtype=np.float32) - cy) / fy
+    x = z * cols[None, :]
+    y = z * rows[:, None]
+    rot = extrinsic[:3, :3].astype(np.float32)
+    trans = extrinsic[:3, 3].astype(np.float32)
+    out = np.empty((h, w, 3), dtype=np.float32)
+    out[..., 0] = rot[0, 0] * x + rot[0, 1] * y + rot[0, 2] * z + trans[0]
+    out[..., 1] = rot[1, 0] * x + rot[1, 1] * y + rot[1, 2] * z + trans[1]
+    out[..., 2] = rot[2, 0] * x + rot[2, 1] * y + rot[2, 2] * z + trans[2]
+    invalid = ~np.isfinite(z)
+    if invalid.any():
+        out[invalid] = np.nan
+    return out
 
 
 def valid_points(points: np.ndarray, *, zero_is_invalid: bool = True) -> np.ndarray:

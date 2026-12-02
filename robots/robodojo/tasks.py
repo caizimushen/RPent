@@ -83,6 +83,8 @@ def validate_instruction(value: str) -> str:
     return value
 
 
-def resolve_instruction(env) -> str:
-    """Read environment 0's language from the initialized description manager."""
-    return validate_instruction(env.obs_manager.desc_manager.get_one_description()[0])
+def resolve_instruction(env, env_idx: int = 0) -> str:
+    """Read environment ``env_idx``'s language from the initialized description manager."""
+    return validate_instruction(
+        env.obs_manager.desc_manager.get_one_description()[env_idx]
+    )

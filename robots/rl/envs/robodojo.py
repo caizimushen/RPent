@@ -27,7 +27,6 @@ from robots.rl.geometry import Coordinates, pose_matrix, rpy_of
 from robots.rl.perception import RecordedPerception
 from robots.robodojo.access import CAMERAS, public_episode_budget
 from robots.robodojo.primitives import RoboDojoPrimitives as NativePrimitives
-from robots.robodojo.tools import _world_from_depth
 from rpent.tools import ToolResult
 from rpent.tools.toolkit import ToolCancelled
 from rpent.utils.transforms import quaternion_wxyz
@@ -39,6 +38,11 @@ class RoboDojoRLPrimitives(RecordedPerception):
     """Episode adapter using RoboDojo's native planner, acknowledged actions, and RGB-D."""
 
     cameras = CAMERAS
+    defer_unrecorded_capture = True
+    _SETTLE_MAX_STEPS = 20
+    _SETTLE_CHUNK_STEPS = 5
+    _POSITION_TOL_M = 0.005
+    _ROTATION_TOL_RAD = 0.05
 
     def __init__(
         self,
@@ -70,12 +74,20 @@ class RoboDojoRLPrimitives(RecordedPerception):
         )
         self._captured: dict[str, Any] | None = None
         self._last_robot_state: dict[str, Any] | None = None
+        self._cached_status: dict[str, Any] | None = None
+
+    def _ingest_status(self, status: Mapping[str, Any] | None) -> None:
+        if status is None:
+            return
+        self._cached_status = dict(status)
+        if "step" in status:
+            self.env_steps = int(status["step"])
+        self._success |= bool(status.get("success", False))
 
     def _check_execution(self, result: ToolResult) -> bool:
         status = result.data.get("episode_status")
         if status is not None:
-            self.env_steps = int(status["step"])
-            self._success |= bool(status.get("success", False))
+            self._ingest_status(status)
         if result.data.get("stop_reason") in {
             "execution_unknown",
             "synchronization_lost",
@@ -109,19 +121,23 @@ class RoboDojoRLPrimitives(RecordedPerception):
             self._record_infrastructure_error(error, execution_uncertain=True)
             raise
 
+    def _get_status(self, *, refresh: bool = False) -> dict[str, Any]:
+        if refresh or self._cached_status is None:
+            status = self._native_call(self.env.get_status)
+            self._ingest_status(status)
+        return self._cached_status or {"step": self.env_steps, "success": self._success}
+
     def native_success(self) -> bool:
         if self.infrastructure_error is not None:
             return self._success
-        status = self._native_call(self.env.get_status)
-        self.env_steps = int(status["step"])
-        self._success |= bool(status["success"])
+        self._get_status(refresh=self._cached_status is None)
         return self._success
 
     @property
     def ended(self) -> bool:
         return (
             self.native_success()
-            or self.env.episode_ended
+            or bool(getattr(self.env, "episode_ended", False))
             or self.env_steps >= self._max_episode_steps
         )
 
@@ -130,7 +146,8 @@ class RoboDojoRLPrimitives(RecordedPerception):
         del state
         terminated = self.native_success()
         truncated = not terminated and (
-            bool(self.env.episode_ended) or self.env_steps >= self._max_episode_steps
+            bool(getattr(self.env, "episode_ended", False))
+            or self.env_steps >= self._max_episode_steps
         )
         return {"terminated": terminated, "truncated": truncated}
 
@@ -156,7 +173,7 @@ class RoboDojoRLPrimitives(RecordedPerception):
     def robot_state(self) -> dict[str, Any]:
         if self.infrastructure_error is not None:
             return {**(self._last_robot_state or {}), "state_stale": True}
-        status = self._native_call(self.env.get_status)
+        status = self._get_status(refresh=self._cached_status is None)
         self.env_steps = int(status["step"])
         motion = self._native_call(self.env.get_motion_state)
         budget = public_episode_budget(status)
@@ -178,24 +195,38 @@ class RoboDojoRLPrimitives(RecordedPerception):
         self._last_robot_state = result
         return result
 
-    def record_observation(self, **kwargs):
+    def capture_all(self) -> dict[str, tuple[np.ndarray, np.ndarray, dict[str, Any]]]:
         self._captured = self._native_call(self.env.get_obs)
         try:
-            return super().record_observation(**kwargs)
+            return {camera: self.capture(camera) for camera in self.cameras}
         finally:
             self._captured = None
 
     def capture(self, camera: str) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        if self._captured is None:
+            self._captured = self._native_call(self.env.get_obs)
+            try:
+                return self._extract_capture(camera)
+            finally:
+                self._captured = None
+        return self._extract_capture(camera)
+
+    def _extract_capture(
+        self, camera: str
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
         frame = self._captured["vision"][camera]
         depth = frame.get("distance_to_image_plane")
         if depth is None:
             depth = frame.get("depth")
-        world = _world_from_depth(
-            depth, frame["intrinsic_matrix"], frame["extrinsic_matrix"]
+        depth_arr = np.asarray(depth, dtype=np.float32)
+        if depth_arr.ndim == 3:
+            depth_arr = depth_arr[..., 0]
+        depth_m = np.where(np.isfinite(depth_arr) & (depth_arr > 0), depth_arr, np.nan).astype(
+            np.float32
         )
         return (
             np.asarray(frame["color"]),
-            world,
+            depth_m,
             {
                 "intrinsic_matrix": np.asarray(frame["intrinsic_matrix"]).tolist(),
                 "camera_to_world": np.asarray(frame["extrinsic_matrix"]).tolist(),
@@ -207,6 +238,51 @@ class RoboDojoRLPrimitives(RecordedPerception):
             },
         )
 
+    def _run_trajectory_updates(
+        self, arm: Literal["left", "right"], updates: list[dict[str, Any]]
+    ) -> ToolResult:
+        """Execute joint/gripper updates via batched no-render RPC when available."""
+        batch_fn = getattr(self.env, "step_joint_trajectory", None)
+        if callable(batch_fn):
+            self._check_cancelled()
+            receipt = self._native_call(batch_fn, arm, updates, render=False)
+            self._ingest_status(receipt.get("episode_status"))
+            stop_reason = (
+                "rejected"
+                if receipt.get("rejection")
+                else "native_success"
+                if receipt.get("terminated")
+                else "episode_end"
+                if receipt.get("truncated")
+                else "completed"
+            )
+            return ToolResult(
+                data={
+                    "success": not receipt.get("rejection"),
+                    "completed": stop_reason == "completed",
+                    "executed_steps": int(receipt.get("executed_actions", 0)),
+                    "episode_status": receipt.get("episode_status"),
+                    "stop_reason": stop_reason,
+                    **(
+                        {"motion_state": receipt["motion_state"]}
+                        if "motion_state" in receipt
+                        else {}
+                    ),
+                    **(
+                        {"error": receipt["rejection"]}
+                        if receipt.get("rejection")
+                        else {}
+                    ),
+                }
+            )
+        # Fallback for mock / legacy clients without step_joint_trajectory.
+        result = ToolResult(
+            data=self._native_call(
+                self.native._execute, [{"arm": arm, **u} for u in updates]
+            )
+        )
+        return result
+
     def move_to(
         self,
         arm: Literal["left", "right"],
@@ -216,9 +292,10 @@ class RoboDojoRLPrimitives(RecordedPerception):
         """Move one grasp TCP to absolute xyz in metres and fixed-axis XYZ RPY in radians."""
         if xyz is None and orientation_rpy is None:
             raise ValueError("move_to needs xyz, orientation_rpy, or both")
+        start_steps = self.env_steps
         motion = self._native_call(self.env.get_motion_state)
         current_xyz, current_rotation = self._pose(arm, motion)
-        target = current_xyz if xyz is None else np.asarray(xyz)
+        target = current_xyz if xyz is None else np.asarray(xyz, dtype=float)
         rotation = (
             current_rotation
             if orientation_rpy is None
@@ -234,37 +311,124 @@ class RoboDojoRLPrimitives(RecordedPerception):
         cal = self.calibration["tools"][arm]
         native_rotation = native_rotation @ np.asarray(cal["rotation_to_native"]).T
         native_xyz -= native_rotation @ np.asarray(cal["offset_in_native_m"])
-        result = self._native_call(
-            self.native.move_to,
-            arm=arm,
-            xyz=native_xyz.tolist(),
-            quat=quaternion_wxyz(Rotation.from_matrix(native_rotation)).tolist(),
-            substeps=substeps,
-        )
+        target_quat = quaternion_wxyz(Rotation.from_matrix(native_rotation)).tolist()
+
+        last_qpos: list[float] | None = None
+        if callable(getattr(self.env, "step_joint_trajectory", None)):
+            self._check_cancelled()
+            planned = self._native_call(
+                self.env.plan_arm_path, arm, [*native_xyz.tolist(), *target_quat]
+            )
+            if planned["status"] != "Success" or not len(planned.get("position") or ()):
+                return ToolResult(
+                    data={
+                        "arm": arm,
+                        "status": "partial",
+                        "reason": "plan_failed",
+                        "stop_reason": "plan_failed",
+                        "plan_status": planned.get("status"),
+                        "env_steps": 0,
+                    }
+                )
+            path = np.asarray(planned["position"], dtype=float)
+            if len(path) > substeps:
+                path = path[np.linspace(0, len(path) - 1, substeps).astype(int)]
+            last_qpos = path[-1].tolist()
+            result = self._run_trajectory_updates(
+                arm, [{"arm_qpos": q.tolist()} for q in path]
+            )
+            result.data.update(plan_status=planned["status"], waypoints=len(path))
+        else:
+            result = self._native_call(
+                self.native.move_to,
+                arm=arm,
+                xyz=native_xyz.tolist(),
+                quat=target_quat,
+                substeps=substeps,
+            )
         stop_reason = result.data.get("stop_reason")
         if stop_reason == "cancelled":
             raise ToolCancelled(result.data.get("error", "cancelled"))
         if not self._check_execution(result):
+            result.data.setdefault("arm", arm)
             return result
         if stop_reason == "plan_failed":
-            result.data.update(status="partial", reason=stop_reason)
+            result.data.update(
+                arm=arm,
+                status="partial",
+                reason=stop_reason,
+                env_steps=max(0, self.env_steps - start_steps),
+            )
             return result
+
         result.data.pop("final_eef_xyz", None)
         result.data.pop("final_dist_m", None)
-        measured_xyz, measured_rotation = self._pose(
-            arm, self._native_call(self.env.get_motion_state)
-        )
+        post_motion = result.data.pop("motion_state", None)
+        if post_motion is None:
+            post_motion = self._native_call(self.env.get_motion_state)
+        measured_xyz, measured_rotation = self._pose(arm, post_motion)
         distance = float(np.linalg.norm(measured_xyz - target))
         angle = float(Rotation.from_matrix(rotation @ measured_rotation.T).magnitude())
+
+        # Post-trajectory settling hold steps to absorb PhysX PD lag (mirrors RoboTwin).
+        settling_steps = 0
+        reached = distance <= self._POSITION_TOL_M and angle <= self._ROTATION_TOL_RAD
+        if last_qpos is None and not reached and not self.ended:
+            targets = post_motion.get("targets", {})
+            held = targets.get(f"{arm}_arm_joint_state")
+            if held is not None:
+                last_qpos = list(held)
+        while (
+            last_qpos is not None
+            and not reached
+            and not self.ended
+            and settling_steps < self._SETTLE_MAX_STEPS
+        ):
+            chunk = min(
+                self._SETTLE_CHUNK_STEPS,
+                self._SETTLE_MAX_STEPS - settling_steps,
+                max(0, self._max_episode_steps - self.env_steps),
+            )
+            if chunk <= 0:
+                break
+            before_settle = self.env_steps
+            settle_res = self._run_trajectory_updates(
+                arm, [{"arm_qpos": last_qpos} for _ in range(chunk)]
+            )
+            if not self._check_execution(settle_res):
+                settle_res.data.setdefault("arm", arm)
+                return settle_res
+            delta = max(0, self.env_steps - before_settle)
+            settling_steps += delta
+            settle_motion = settle_res.data.pop("motion_state", None)
+            if settle_motion is None:
+                settle_motion = self._native_call(self.env.get_motion_state)
+            measured_xyz, measured_rotation = self._pose(arm, settle_motion)
+            distance = float(np.linalg.norm(measured_xyz - target))
+            angle = float(
+                Rotation.from_matrix(rotation @ measured_rotation.T).magnitude()
+            )
+            reached = (
+                distance <= self._POSITION_TOL_M and angle <= self._ROTATION_TOL_RAD
+            )
+            if delta == 0:
+                break
+
+        status = (
+            "error"
+            if result.data.get("error")
+            else "reached"
+            if reached
+            else "partial"
+        )
         result.data.update(
             arm=arm,
             position_error_m=round(distance, 4),
             rotation_error_rad=round(angle, 3),
-            status="error"
-            if result.data.get("error")
-            else "reached"
-            if distance <= 0.005 and angle <= 0.05
-            else "partial",
+            settling_steps=settling_steps,
+            env_steps=max(0, self.env_steps - start_steps),
+            status=status,
+            **({"reason": "not_at_target"} if status == "partial" else {}),
         )
         return result
 
@@ -274,27 +438,45 @@ class RoboDojoRLPrimitives(RecordedPerception):
         opening: float,
     ) -> ToolResult:
         """Set the selected gripper opening, 0 closed to 1 open, retaining both arm targets."""
-        result = self._native_call(self.native.set_gripper, arm=arm, val=opening)
+        start_steps = self.env_steps
+        if callable(getattr(self.env, "step_joint_trajectory", None)):
+            measured_start = float(
+                self._native_call(self.env.get_motion_state)[f"{arm}_gripper"]
+            )
+            current = float(np.clip(measured_start, 0.0, 1.0))
+            values = np.linspace(current, float(opening), 11)[1:]
+            result = self._run_trajectory_updates(
+                arm, [{"gripper": float(v)} for v in values]
+            )
+        else:
+            result = self._native_call(self.native.set_gripper, arm=arm, val=opening)
         if not self._check_execution(result):
+            result.data.setdefault("arm", arm)
             return result
-        measured = float(self._native_call(self.env.get_motion_state)[f"{arm}_gripper"])
+        post_motion = result.data.pop("motion_state", None)
+        if post_motion is None:
+            post_motion = self._native_call(self.env.get_motion_state)
+        measured = float(post_motion[f"{arm}_gripper"])
         result.data.update(
             arm=arm,
             opening=round(measured, 3),
             opening_error=round(float(opening - measured), 3),
+            env_steps=max(0, self.env_steps - start_steps),
         )
         if result.data.get("error"):
             result.data["status"] = "error"
-        elif not result.data["completed"]:
-            result.data.update(status="partial", reason=result.data["stop_reason"])
+        elif not result.data.get("completed", True):
+            result.data.update(
+                status="partial", reason=result.data.get("stop_reason", "incomplete")
+            )
         elif abs(measured - opening) <= 0.05:
             result.data["status"] = "reached"
         else:
             result.data.update(status="partial", reason="opening_differs")
         if (
             opening == 0
-            and result.data["completed"]
-            and result.data["stop_reason"] == "completed"
+            and result.data.get("completed", True)
+            and result.data.get("stop_reason") == "completed"
             and result.data["status"] != "error"
         ):
             result.data["grasp_status"] = "unverified"

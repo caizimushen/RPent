@@ -324,13 +324,11 @@ def coordinate_definition(declaration: Tool) -> Tool:
         if isinstance(value, list):
             return [convert(v) for v in value]
         if isinstance(value, str):
-            return re.sub(
-                r"\bworld(?:-frame)?\b",
-                "general frame",
-                value.replace("grip_site", "native grasp TCP").replace(
-                    "grip-site", "native grasp TCP"
-                ),
+            text = value.replace("grip_site", "native grasp TCP").replace(
+                "grip-site", "native grasp TCP"
             )
+            text = re.sub(r"\bworld(?:-frame)?(?:\s+frame)?\b", "general frame", text)
+            return text
         return value
 
     return replace(

@@ -63,6 +63,7 @@ class SimPoolRouter:
         self._reserved: dict[str, int] = dict.fromkeys(self.backends, 0)
         self._cooldown_until: dict[str, float] = dict.fromkeys(self.backends, 0.0)
         self._unhealthy: set[str] = set()
+        self._cohort_backends: set[str] = set()
         self._failovers = 0
         self._sessions: dict[str, tuple[str, str | None]] = {}
 
@@ -103,6 +104,10 @@ class SimPoolRouter:
                 target = int(data.get("workers_target", data.get("workers_total", 0)))
                 if target > 0:
                     self._capacity[url] = target
+                if int(data.get("slots_per_worker", 1)) > 1:
+                    self._cohort_backends.add(url)
+                else:
+                    self._cohort_backends.discard(url)
                 if data.get("ok") and not data.get("sleeping"):
                     self._unhealthy.discard(url)
                 else:
@@ -134,7 +139,27 @@ class SimPoolRouter:
             "backends": rows,
         }
 
-    def _pick_backend(self, exclude: set[str] | None = None) -> str:
+    @staticmethod
+    def _affinity_key(payload: dict[str, Any] | None) -> str | None:
+        if not isinstance(payload, dict):
+            return None
+        task = payload.get("task")
+        if not isinstance(task, dict):
+            return None
+        name = task.get("task_name") or task.get("task")
+        if name is None:
+            return None
+        parts = [str(task.get("suite") or ""), str(name)]
+        if "layout" in task:
+            parts.append(f"l={task['layout']}")
+        return "|".join(parts)
+
+    def _pick_backend(
+        self,
+        exclude: set[str] | None = None,
+        *,
+        payload: dict[str, Any] | None = None,
+    ) -> str:
         now = time.monotonic()
         pool = (
             [u for u in self.backends if u not in exclude]
@@ -144,12 +169,33 @@ class SimPoolRouter:
         healthy = [u for u in pool if u not in self._unhealthy]
         candidates = healthy or pool
 
-        def _key(url: str) -> tuple[int, int, float, int]:
+        # Soft task-affinity preference for Cohort multi-slot packing (e.g. IsaacSim):
+        # route identical tasks to the same backend while it has spare capacity so
+        # GRPO groups and concurrent eval episodes pack densely into warm workers.
+        preferred: str | None = None
+        if len(self.backends) > 1 and self._cohort_backends:
+            aff = self._affinity_key(payload)
+            if aff is not None:
+                import hashlib
+
+                idx = int(hashlib.blake2b(aff.encode(), digest_size=4).hexdigest(), 16) % len(
+                    self.backends
+                )
+                cand = self.backends[idx]
+                if (
+                    cand in candidates
+                    and now >= self._cooldown_until.get(cand, 0.0)
+                    and self._reserved.get(cand, 0) < max(self._capacity.get(cand, 1), 1)
+                ):
+                    preferred = cand
+
+        def _key(url: str) -> tuple[int, int, int, float, int]:
             in_cooldown = 1 if now < self._cooldown_until.get(url, 0.0) else 0
             cap = max(self._capacity.get(url, 1), 1)
             res = self._reserved.get(url, 0)
             full = 1 if res >= cap else 0
-            return (in_cooldown, full, res / cap, res)
+            non_pref = 0 if url == preferred else 1
+            return (in_cooldown, full, non_pref, res / cap, res)
 
         return min(candidates, key=_key)
 
@@ -161,7 +207,7 @@ class SimPoolRouter:
         last_exc: HTTPException | None = None
 
         while len(tried) < len(self.backends):
-            backend = self._pick_backend(exclude=tried)
+            backend = self._pick_backend(exclude=tried, payload=payload)
             tried.add(backend)
             self._reserved[backend] += 1
             pending = asyncio.create_task(

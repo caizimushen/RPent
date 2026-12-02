@@ -28,3 +28,7 @@ build/
 
 # Standalone calibration environment.
 .venv-calibration/
+
+# Test coverage
+.coverage
+.coverage.*

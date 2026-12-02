@@ -31,6 +31,41 @@ from rpent.robots.components.action_spec import box_action_spec
 __all__ = ["RoboTwinAgentEnv"]
 
 
+def _apply_task_camera_optimizations(task: Any, *, render_quality: str) -> None:
+    """Apply RoboTwin camera safeguards without altering ``load_camera()`` RNG.
+
+    1. Keep only head + left_wrist + right_wrist in ``cameras.update_picture()``
+       (skipping observer / world1 / world2 / front cameras at render time).
+    2. In ``fast`` (SAPIEN ``default`` rasterization) mode, lower wrist camera
+       ``near`` from 0.10 m to 0.01 m so gripper fingers and close objects are
+       never near-plane clipped.
+    """
+    cameras = getattr(task, "cameras", None)
+    if cameras is None:
+        return
+    if render_quality == "fast":
+        for attr in ("left_camera", "right_camera"):
+            cam = getattr(cameras, attr, None)
+            if cam is not None and hasattr(cam, "near"):
+                cam.near = 0.01
+
+    if not getattr(cameras, "_rpent_3cam_update", False):
+
+        def _update_active_cameras_only() -> None:
+            if getattr(cameras, "collect_wrist_camera", False):
+                cameras.left_camera.take_picture()
+                cameras.right_camera.take_picture()
+            for cam, name in zip(
+                cameras.static_camera_list, cameras.static_camera_name
+            ):
+                if name == "head_camera":
+                    cam.take_picture()
+                    break
+
+        cameras.update_picture = _update_active_cameras_only
+        cameras._rpent_3cam_update = True
+
+
 def _camera_depth(camera: Any) -> np.ndarray:
     position = camera.get_picture("Position")
     invalid = position[..., 3] >= 1
@@ -344,7 +379,14 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             info_list[0],
         )
 
-    def reset(self, env_idx=None, env_seeds=None, *, render_obs: bool = True):
+    def reset(
+        self,
+        env_idx=None,
+        env_seeds=None,
+        *,
+        render_obs: bool = True,
+        render_quality: str | None = None,
+    ):
         """Reset and seed ``info`` with the initial robot state + episode status."""
         if render_obs:
             observation, info = super().reset(env_idx=env_idx, env_seeds=env_seeds)
@@ -355,11 +397,13 @@ class RoboTwinAgentEnv(RoboTwinEnv):
             self.venv.reset(env_idx=env_idx, env_seeds=seeds)
             self._reset_metrics(env_idx)
             observation, info = None, {}
+        quality = (render_quality or getattr(self, "_render_quality", "fast")).lower()
         sub_env = self._sub_env(0)
         with sub_env.lock:
             cfg_limit = getattr(self.cfg, "max_episode_steps", None)
             if cfg_limit is not None:
                 sub_env.task.step_lim = int(cfg_limit)
+            _apply_task_camera_optimizations(sub_env.task, render_quality=quality)
             self._initialize_native_evaluator_state(sub_env.task)
             info["robot_state"] = self._robot_state(sub_env)
             info["episode_status"] = self._episode_status(sub_env)
@@ -391,15 +435,16 @@ class RoboTwinAgentEnv(RoboTwinEnv):
         depth: bool = False,
         env_id: int = 0,
     ) -> dict[str, tuple[Any, dict[str, Any]]]:
-        """Update SAPIEN rendering once and capture all requested cameras + metadata."""
+        """Update SAPIEN rendering once and capture ONLY the requested cameras + metadata."""
         sub_env = self._sub_env(env_id)
         with sub_env.lock:
             task = sub_env.task
             task._update_render()
-            task.cameras.update_picture()
+            resolved = [(name, self._get_camera(sub_env, name)) for name in camera_names]
+            for _name, camera in resolved:
+                camera.take_picture()
             captured: dict[str, tuple[Any, dict[str, Any]]] = {}
-            for name in camera_names:
-                camera = self._get_camera(sub_env, name)
+            for name, camera in resolved:
                 rgba = (camera.get_picture("Color") * 255).clip(0, 255).astype(np.uint8)
                 rgb = rgba[:, :, :3]
                 frame = (rgb, _camera_depth(camera)) if depth else rgb

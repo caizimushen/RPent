@@ -32,7 +32,7 @@ from robots.rl.envs.servo import (
 from robots.rl.envs.servo import (
     Measurement as _Measurement,
 )
-from robots.rl.geometry import Coordinates, grasp_axes, world_from_depth
+from robots.rl.geometry import Coordinates, grasp_axes
 from robots.rl.perception import RecordedPerception
 from robots.robolab.access import CAMERAS
 from rpent.tools import ToolResult
@@ -46,6 +46,14 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
     cameras = CAMERAS
     defer_unrecorded_capture = True
 
+    @staticmethod
+    def tool_profile(toolkit, perception):
+        """Expose active cameras (supports randomized left/right shoulder view)."""
+        from robots.rl.toolkit import ActionBatch
+
+        cameras = CAMERAS if perception is None else tuple(perception.cameras)
+        return ActionBatch(toolkit).execute_actions, (cameras,) * 3
+
     def __init__(
         self,
         *,
@@ -58,6 +66,9 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
     ) -> None:
         self._config = _ControlConfig()
         metadata = env.get_env_meta()
+        env_cameras = metadata.get("cameras")
+        if env_cameras:
+            self.cameras = tuple(str(c) for c in env_cameras)
         self._native_max_episode_steps: int | None = metadata.get(
             "native_max_episode_steps"
         )
@@ -124,8 +135,17 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
     def _site_target(
         self, target: np.ndarray, rotation: np.ndarray, current: _Measurement
     ) -> np.ndarray:
+        # Use step-clipped intermediate rotation so large pure rotations pivot
+        # around the TCP rather than swinging along a 3-4 cm chord.
+        rotvec = Rotation.from_matrix(rotation @ current.rotation.T).as_rotvec()
+        step_rot = (
+            Rotation.from_rotvec(
+                _clip_norm(rotvec, self._config.rotation_step_rad)
+            ).as_matrix()
+            @ current.rotation
+        )
         offset = current.rotation.T @ (self._tcp_world() - current.xyz)
-        return target - rotation @ offset
+        return target - step_rot @ offset
 
     def measure(self) -> _Measurement:
         """Read the pad midpoint and grasp orientation in general coordinates."""
@@ -147,6 +167,11 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
     def jaw_mm(self) -> float:
         pads = np.asarray(self._motion["pad_centres_world_m"], dtype=np.float64)
         return round(float(np.linalg.norm(pads[0] - pads[1])) * 1000.0, 1)
+
+    def model_robot_state(self) -> dict[str, Any]:
+        state = self.robot_state()
+        state.pop("finger_gap_m", None)
+        return state
 
     def robot_state(self) -> dict[str, Any]:
         pads = np.asarray(self._motion["pad_centres_world_m"])
@@ -303,9 +328,6 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
             }
         )
 
-    def _display_shape(self, native_shape: tuple[int, int]) -> tuple[int, int]:
-        return self._aspect_display_shape(native_shape)
-
     def capture(self, camera: str) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
         """Read a named RoboLab camera at the acknowledged native step."""
         if camera not in self.cameras:
@@ -352,5 +374,4 @@ class RoboLabRLPrimitives(CartesianServoMixin, RecordedPerception):
             "raw_point_map_unit": "m",
             "env_steps": self.env_steps,
         }
-        world = world_from_depth(depth, calibration)
-        return np.asarray(frame["color"]).copy(), world, calibration
+        return np.asarray(frame["color"]).copy(), np.asarray(depth, dtype=np.float32), calibration

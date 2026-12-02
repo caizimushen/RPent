@@ -39,6 +39,7 @@ class WorkerBackend:
     """Lifecycle adapter bridging ``_WorkerSessionHost`` and one simulator family."""
 
     needs_scratch_dir: bool = False
+    supports_multi_slot: bool = False
 
     def preload(self, assets_path: str | None) -> None:
         """Import heavy simulator libraries once inside the warm worker process."""
@@ -56,6 +57,15 @@ class WorkerBackend:
         output_dir: str | None = None,
     ) -> Any:
         raise NotImplementedError
+
+    def owns_cached_env(self, host: Any, env: Any) -> bool:
+        """Return True if ``env`` is cached by this backend and should survive ``close()``."""
+        del host, env
+        return False
+
+    def close_slot(self, host: Any, session_id: str) -> None:
+        """Release one active Cohort slot on a multi-slot backend."""
+        del host, session_id
 
     def toolkit_options(self, task: dict[str, Any]) -> dict[str, Any]:
         """Return environment-specific toolkit options from the task request."""
@@ -85,8 +95,19 @@ class WorkerBackend:
 
 
 # ---------------------------------------------------------------------------
-# Built-in WorkerBackends
+# Built-in WorkerBackends for the supported simulators
 # ---------------------------------------------------------------------------
+
+
+def _clear_sapien_caches(*, clear_render: bool = False) -> None:
+    try:
+        import sapien
+
+        sapien.physx.clear_cache()
+        if clear_render:
+            sapien.render.clear_cache()
+    except Exception:
+        pass
 
 
 class LiberoBackend(WorkerBackend):
@@ -95,7 +116,8 @@ class LiberoBackend(WorkerBackend):
         os.environ.setdefault("ROBOT_PLATFORM", "LIBERO")
         os.environ.setdefault("MUJOCO_GL", "egl")
         os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-        import torch  # noqa: F401
+        # Zero torch import in LIBERO workers!
+        import mujoco  # noqa: F401
 
         from robots.rl.envs import libero  # noqa: F401
 
@@ -109,16 +131,57 @@ class LiberoBackend(WorkerBackend):
         output_dir: str | None = None,
     ) -> Any:
         del output_dir
+        from robots.libero.suites import resolve_libero_type
         from robots.rl.envs.libero import LocalLiberoEnv
 
-        return LocalLiberoEnv(
-            suite=str(task["suite"]),
-            task=int(task["task"]),
-            seed=int(task["seed"]),
-            libero_type=task.get("libero_type") or host.libero_type,
+        suite = str(task["suite"])
+        task_id = int(task["task"])
+        seed = int(task["seed"])
+        variant = resolve_libero_type(
+            suite, task.get("libero_type") or host.libero_type
+        )
+        quality = getattr(host, "render_quality", "fast")
+        cache_key = (variant, suite, task_id, quality)
+
+        cached = getattr(host, "_cached_libero", None)
+        if cached is not None and cached[0] == cache_key:
+            env = cached[1]
+            env.reset_episode(
+                seed=seed,
+                max_episode_steps=max_episode_steps,
+                record_artifacts=record_artifacts,
+            )
+            return env
+        if cached is not None:
+            try:
+                cached[1].close()
+            finally:
+                host._cached_libero = None
+
+        env = LocalLiberoEnv(
+            suite=suite,
+            task=task_id,
+            seed=seed,
+            libero_type=variant,
             max_episode_steps=max_episode_steps,
             record_artifacts=record_artifacts,
+            render_quality=quality,
         )
+        host._cached_libero = (cache_key, env)
+        return env
+
+    def owns_cached_env(self, host: Any, env: Any) -> bool:
+        cached = getattr(host, "_cached_libero", None)
+        return cached is not None and cached[1] is env
+
+    def shutdown(self, host: Any) -> None:
+        cached = getattr(host, "_cached_libero", None)
+        if cached is not None:
+            host._cached_libero = None
+            try:
+                cached[1].close()
+            except Exception:
+                pass
 
 
 class ManiSkillBackend(WorkerBackend):
@@ -138,15 +201,64 @@ class ManiSkillBackend(WorkerBackend):
         del record_artifacts, output_dir
         from robots.rl.envs.maniskill import LocalManiSkillEnv
 
-        return LocalManiSkillEnv(
-            task_name=str(task["task_name"]),
-            seed=int(task["seed"]),
+        task_name = str(task["task_name"])
+        env_id = "PickCube-v1" if task_name == "pick_cube" else task_name
+        seed = int(task["seed"])
+        quality = getattr(host, "render_quality", "fast")
+        cache_key = (env_id, quality)
+
+        cached = getattr(host, "_cached_maniskill", None)
+        if (
+            cached is not None
+            and cached[0] == cache_key
+            and cached[1].is_static_asset_task
+        ):
+            env = cached[1]
+            env.reset_episode(
+                seed=seed,
+                max_episode_steps=max_episode_steps,
+                reconfigure=False,
+            )
+            return env
+        if cached is not None:
+            try:
+                cached[1].close()
+            finally:
+                host._cached_maniskill = None
+                _clear_sapien_caches(clear_render=True)
+
+        env = LocalManiSkillEnv(
+            task_name=task_name,
+            seed=seed,
             max_episode_steps=max_episode_steps,
             render_device=0
             if host.gpu is not None
             and os.environ.get("CUDA_VISIBLE_DEVICES") == str(host.gpu)
             else host.gpu,
+            render_quality=quality,
         )
+        if env.is_static_asset_task:
+            host._cached_maniskill = (cache_key, env)
+        return env
+
+    def owns_cached_env(self, host: Any, env: Any) -> bool:
+        cached = getattr(host, "_cached_maniskill", None)
+        return cached is not None and cached[1] is env
+
+    def close_episode(self, host: Any) -> None:
+        cached = getattr(host, "_cached_maniskill", None)
+        if cached is None:
+            _clear_sapien_caches(clear_render=True)
+
+    def shutdown(self, host: Any) -> None:
+        cached = getattr(host, "_cached_maniskill", None)
+        if cached is not None:
+            host._cached_maniskill = None
+            try:
+                cached[1].close()
+            except Exception:
+                pass
+        _clear_sapien_caches(clear_render=True)
 
 
 class MetaWorldBackend(WorkerBackend):
@@ -168,18 +280,53 @@ class MetaWorldBackend(WorkerBackend):
         record_artifacts: bool = False,
         output_dir: str | None = None,
     ) -> Any:
-        del host, record_artifacts, output_dir
+        del record_artifacts, output_dir
         from robots.rl.envs.metaworld import LocalMetaWorldEnv
 
+        task_name = str(task["task_name"])
         seed = int(
             task.get("seed", task.get("task_index", task.get("init_state_id", 0)))
         )
-        return LocalMetaWorldEnv(
-            task_name=str(task["task_name"]),
+        quality = getattr(host, "render_quality", "fast")
+        cache_key = (task_name, quality)
+
+        cached = getattr(host, "_cached_metaworld", None)
+        if cached is not None and cached[0] == cache_key:
+            env = cached[1]
+            env.reset_episode(
+                seed,
+                max_episode_steps=max_episode_steps,
+                task_language=task.get("task_language"),
+            )
+            return env
+        if cached is not None:
+            try:
+                cached[1].close()
+            finally:
+                host._cached_metaworld = None
+
+        env = LocalMetaWorldEnv(
+            task_name=task_name,
             index=seed,
             max_episode_steps=max_episode_steps,
             task_language=task.get("task_language"),
+            render_quality=quality,
         )
+        host._cached_metaworld = (cache_key, env)
+        return env
+
+    def owns_cached_env(self, host: Any, env: Any) -> bool:
+        cached = getattr(host, "_cached_metaworld", None)
+        return cached is not None and cached[1] is env
+
+    def shutdown(self, host: Any) -> None:
+        cached = getattr(host, "_cached_metaworld", None)
+        if cached is not None:
+            host._cached_metaworld = None
+            try:
+                cached[1].close()
+            except Exception:
+                pass
 
 
 class RoboTwinBackend(WorkerBackend):
@@ -208,14 +355,53 @@ class RoboTwinBackend(WorkerBackend):
         assets = str(task.get("assets_path") or host.assets_path or "")
         if not assets:
             raise ValueError("RoboTwin worker requires --assets-path")
-        return LocalRoboTwinEnv(
-            task_name=str(task["task_name"]),
-            task_config=str(task.get("task_config", "demo_randomized")),
-            seed=int(task["seed"]),
+        task_name = str(task["task_name"])
+        task_config = str(task.get("task_config", "demo_randomized"))
+        seed = int(task["seed"])
+        quality = getattr(host, "render_quality", "fast")
+        cache_key = (task_name, task_config, assets, quality)
+
+        cached = getattr(host, "_cached_robotwin", None)
+        if cached is not None and cached[0] == cache_key:
+            env = cached[1]
+            env.reset_episode(
+                seed=seed,
+                max_episode_steps=max_episode_steps,
+                record_artifacts=record_artifacts,
+            )
+            return env
+        if cached is not None:
+            try:
+                cached[1].close()
+            finally:
+                host._cached_robotwin = None
+                _clear_sapien_caches(clear_render=False)
+
+        env = LocalRoboTwinEnv(
+            task_name=task_name,
+            task_config=task_config,
+            seed=seed,
             assets_path=assets,
             max_episode_steps=max_episode_steps,
             record_artifacts=record_artifacts,
+            render_quality=quality,
         )
+        host._cached_robotwin = (cache_key, env)
+        return env
+
+    def owns_cached_env(self, host: Any, env: Any) -> bool:
+        cached = getattr(host, "_cached_robotwin", None)
+        return cached is not None and cached[1] is env
+
+    def shutdown(self, host: Any) -> None:
+        cached = getattr(host, "_cached_robotwin", None)
+        if cached is not None:
+            host._cached_robotwin = None
+            try:
+                cached[1].close()
+            except Exception:
+                pass
+        _clear_sapien_caches(clear_render=False)
 
 
 class RoboCasaBackend(WorkerBackend):
@@ -250,9 +436,24 @@ class RoboCasaBackend(WorkerBackend):
 
 
 class RoboDojoBackend(WorkerBackend):
+    needs_scratch_dir: bool = True
+    supports_multi_slot: bool = True
+
     def preload(self, assets_path: str | None) -> None:
         if assets_path:
             os.environ["ROBODOJO_ASSETS_ROOT"] = assets_path
+
+    def start(self, host: Any, *, scratch_dir: Path | None = None) -> None:
+        from robots.robodojo.rlinf_env import RoboDojoEpisodeRuntime
+
+        host._robodojo_runtime = RoboDojoEpisodeRuntime(
+            cuda_device=host.gpu,
+            scratch_dir=scratch_dir,
+            assets_path=host.assets_path,
+            source_root=os.environ.get("ROBODOJO_SOURCE_ROOT"),
+            render_quality=getattr(host, "render_quality", "fast"),
+            slots_per_worker=int(getattr(host, "slots_per_worker", 1) or 1),
+        )
 
     def open_episode(
         self,
@@ -262,63 +463,38 @@ class RoboDojoBackend(WorkerBackend):
         *,
         record_artifacts: bool = False,
         output_dir: str | None = None,
+        session_id: str | None = None,
     ) -> Any:
         del record_artifacts, output_dir
+        assert host._robodojo_runtime is not None
         task_name = str(task["task_name"])
         layout = int(task.get("layout", 0))
-        seed = int(task["seed"])
+        seed = int(task.get("seed", 0))
         env_cfg_type = str(task.get("env_cfg_type", "arx_x5"))
-        assets = task.get("assets_path") or host.assets_path
-        if assets:
-            os.environ["ROBODOJO_ASSETS_ROOT"] = str(assets)
-        source_root = (
-            task.get("source_root")
-            or task.get("robodojo_source_root")
-            or os.environ.get("ROBODOJO_SOURCE_ROOT")
+        random_mode = bool(task.get("random", False))
+        return host._robodojo_runtime.open_episode(
+            task_name=task_name,
+            layout=layout,
+            seed=seed,
+            env_cfg_type=env_cfg_type,
+            max_episode_steps=max_episode_steps,
+            random_mode=random_mode,
+            session_id=session_id,
         )
-        script_args = [
-            "--task",
-            task_name,
-            "--layout",
-            str(layout),
-            "--seed",
-            str(seed),
-            "--env-cfg-type",
-            env_cfg_type,
-            "--max-episode-steps",
-            str(max_episode_steps),
-            "--mode",
-            "eval-fair",
-            "--episode-protocol",
-            "--headless",
-            "--enable_cameras",
-        ]
-        if source_root:
-            script_args.extend(["--source-root", str(source_root)])
-        expected_meta = {
-            "action_protocol_version": 1,
-            "task": task_name,
-            "layout": layout,
-            "seed": seed,
-            "env_cfg_type": env_cfg_type,
-            "device_id": int(host.gpu) if host.gpu is not None else 0,
-            "num_envs": 1,
-            "max_episode_steps": max_episode_steps,
-            "random": False,
-            "episode_protocol": True,
-            "mode": "eval-fair",
-        }
-        return host._spawn_remote_env(
-            "robots/robodojo/env_server.py",
-            script_args,
-            lambda rpc: __import__(
-                "robots.robodojo.env_client", fromlist=["RoboDojoEnvClient"]
-            ).RoboDojoEnvClient(
-                rpc,
-                expected_meta=expected_meta,
-                record_vpp2_history=False,
-            ),
-        )
+
+    def close_slot(self, host: Any, session_id: str) -> None:
+        if host._robodojo_runtime is not None:
+            host._robodojo_runtime.close_slot(session_id)
+
+    def close_episode(self, host: Any) -> None:
+        if host._robodojo_runtime is not None:
+            host._env = None
+            host._robodojo_runtime.close_episode()
+
+    def shutdown(self, host: Any) -> None:
+        if host._robodojo_runtime is not None:
+            host._robodojo_runtime.close()
+            host._robodojo_runtime = None
 
     def extract_init_state_id(self, task: dict[str, Any], env: Any) -> Any:
         del env
@@ -330,13 +506,92 @@ class RoboDojoBackend(WorkerBackend):
 
 class RoboLabBackend(WorkerBackend):
     needs_scratch_dir: bool = True
+    supports_multi_slot: bool = True
 
     def start(self, host: Any, *, scratch_dir: Path | None = None) -> None:
+        import inspect
+
         from robots.robolab.episode_server import RoboLabEpisodeRuntime
 
-        host._robolab_runtime = RoboLabEpisodeRuntime(
-            cuda_device=host.gpu, scratch_dir=scratch_dir
+        kwargs: dict[str, Any] = {
+            "cuda_device": host.gpu,
+            "scratch_dir": scratch_dir,
+        }
+        sig = inspect.signature(RoboLabEpisodeRuntime.__init__)
+        params = sig.parameters
+        accepts_var_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
         )
+        if accepts_var_kw or "render_quality" in params:
+            kwargs["render_quality"] = getattr(host, "render_quality", "fast")
+        if accepts_var_kw or "slots_per_worker" in params:
+            kwargs["slots_per_worker"] = int(getattr(host, "slots_per_worker", 1) or 1)
+        host._robolab_runtime = RoboLabEpisodeRuntime(**kwargs)
+
+    def open_episode(
+        self,
+        host: Any,
+        task: dict[str, Any],
+        max_episode_steps: int,
+        *,
+        record_artifacts: bool = False,
+        output_dir: str | None = None,
+        session_id: str | None = None,
+    ) -> Any:
+        import inspect
+
+        assert host._robolab_runtime is not None
+        extra_kwargs: dict[str, Any] = {}
+        if task.get("shoulder_camera") is not None:
+            extra_kwargs["shoulder_camera"] = task["shoulder_camera"]
+        if task.get("randomize_shoulder_camera"):
+            extra_kwargs["randomize_shoulder_camera"] = True
+        if session_id is not None:
+            open_params = inspect.signature(
+                host._robolab_runtime.open_episode
+            ).parameters
+            if "session_id" in open_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in open_params.values()
+            ):
+                extra_kwargs["session_id"] = session_id
+        return host._robolab_runtime.open_episode(
+            task=str(task["task_name"]),
+            seed=int(task["seed"]),
+            max_episode_steps=max_episode_steps,
+            save_dir=Path(output_dir) / "native"
+            if record_artifacts and output_dir
+            else None,
+            **extra_kwargs,
+        )
+
+    def close_slot(self, host: Any, session_id: str) -> None:
+        if host._robolab_runtime is not None:
+            host._robolab_runtime.close_slot(session_id)
+
+    def close_episode(self, host: Any) -> None:
+        if host._robolab_runtime is not None:
+            host._env = None
+            host._robolab_runtime.close_episode()
+
+    def shutdown(self, host: Any) -> None:
+        if host._robolab_runtime is not None:
+            host._robolab_runtime.close()
+            host._robolab_runtime = None
+
+    def extract_init_state_id(self, task: dict[str, Any], env: Any) -> Any:
+        del env
+        init_state_id = task.get("init_state_id")
+        if init_state_id is None:
+            init_state_id = int(task["seed"])
+        return init_state_id
+
+
+class RealFrankaBackend(WorkerBackend):
+    """Hardware backend for single-arm real Franka + Robotiq 2F-85.
+
+    Normally driven directly via ``tools/rl/run_real_franka.py``; when invoked
+    through ``SimPool``, requires ``task["hardware_env"]`` or a hardware config.
+    """
 
     def open_episode(
         self,
@@ -347,31 +602,34 @@ class RoboLabBackend(WorkerBackend):
         record_artifacts: bool = False,
         output_dir: str | None = None,
     ) -> Any:
-        assert host._robolab_runtime is not None
-        return host._robolab_runtime.open_episode(
-            task=str(task["task_name"]),
-            seed=int(task["seed"]),
-            max_episode_steps=max_episode_steps,
-            save_dir=Path(output_dir) / "native"
-            if record_artifacts and output_dir
-            else None,
+        del host, max_episode_steps, record_artifacts, output_dir
+        if "hardware_env" in task:
+            return task["hardware_env"]
+        raise RuntimeError(
+            "real_franka hardware episodes should be launched via "
+            "tools/rl/run_real_franka.py --config <yaml> (single-arm physical driver)."
         )
 
-    def close_episode(self, host: Any) -> None:
-        if host._robolab_runtime is not None:
-            host._env = None
-            host._robolab_runtime.close_episode()
 
-    def shutdown(self, host: Any) -> None:
-        if host._robolab_runtime is not None:
-            host._robolab_runtime.close()
+class RealDualFrankaBackend(WorkerBackend):
+    """Hardware backend for dual-arm real Franka + dual Robotiq 2F-85."""
 
-    def extract_init_state_id(self, task: dict[str, Any], env: Any) -> Any:
-        del env
-        init_state_id = task.get("init_state_id")
-        if init_state_id is None:
-            init_state_id = int(task["seed"])
-        return init_state_id
+    def open_episode(
+        self,
+        host: Any,
+        task: dict[str, Any],
+        max_episode_steps: int,
+        *,
+        record_artifacts: bool = False,
+        output_dir: str | None = None,
+    ) -> Any:
+        del host, max_episode_steps, record_artifacts, output_dir
+        if "hardware_env" in task:
+            return task["hardware_env"]
+        raise RuntimeError(
+            "real_dual_franka hardware episodes should be launched via "
+            "tools/rl/run_real_franka.py --config <yaml> (dual-arm physical driver)."
+        )
 
 
 class RoboUniverseBackend(WorkerBackend):
@@ -553,8 +811,8 @@ for _spec in (
     EnvSpec(
         name="robotwin",
         cameras=("head", "left_wrist", "right_wrist"),
-        default_image_size=None,  # keeps native 320x240
-        resize_policy="never",
+        default_image_size=512,  # Large_D435 640x480 -> 512x384 (192 tok/img)
+        resize_policy="non_native",
         action_kind="dual_arm",
         gpu_mode="cuda",
         default_vram_policy_gb=(5.0, 2.0),
@@ -578,8 +836,8 @@ for _spec in (
     EnvSpec(
         name="robodojo",
         cameras=("cam_head", "cam_left_wrist", "cam_right_wrist"),
-        default_image_size=None,  # keeps native 640x480
-        resize_policy="never",
+        default_image_size=512,  # native 640x480 -> 512x384 (192 tok/img)
+        resize_policy="non_native",
         action_kind="dual_arm",
         gpu_mode="cuda",
         default_vram_policy_gb=(6.0, 3.0),
@@ -602,7 +860,7 @@ for _spec in (
     EnvSpec(
         name="robolab",
         cameras=("over_shoulder_left_camera", "wrist_cam"),
-        default_image_size=768,  # 1280x720 -> 768x432
+        default_image_size=640,  # native 768x432 -> 640x360 (220 tok/img)
         resize_policy="always",
         action_kind="single_arm",
         gpu_mode="cuda",
@@ -637,6 +895,30 @@ for _spec in (
         backend_cls=RoboUniverseBackend,
         finalize_on_exit=True,
         custom_system_prompt=True,
+    ),
+    EnvSpec(
+        name="real_franka",
+        cameras=("third_person", "wrist"),
+        default_image_size=512,  # RealSense RGB-D 640x480 -> 512x384 (192 tok/img)
+        resize_policy="non_native",
+        action_kind="single_arm",
+        gpu_mode="cuda",
+        default_vram_policy_gb=(0.0, 0.0),
+        primitives_module="robots.rl.envs.real_franka",
+        primitives_cls_name="RealFrankaRLPrimitives",
+        backend_cls=RealFrankaBackend,
+    ),
+    EnvSpec(
+        name="real_dual_franka",
+        cameras=("overview", "left_wrist", "right_wrist"),
+        default_image_size=512,  # RealSense RGB-D 640x480 -> 512x384 (192 tok/img)
+        resize_policy="non_native",
+        action_kind="dual_arm",
+        gpu_mode="cuda",
+        default_vram_policy_gb=(0.0, 0.0),
+        primitives_module="robots.rl.envs.real_dual_franka",
+        primitives_cls_name="RealDualFrankaRLPrimitives",
+        backend_cls=RealDualFrankaBackend,
     ),
 ):
     register_env(_spec)

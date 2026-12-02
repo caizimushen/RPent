@@ -68,7 +68,7 @@ simulators:
   #     OMNI_KIT_ACCEPT_EULA: Y
   #     ROBODOJO_ASSETS_ROOT: /path/to/assets/robodojo
   #     VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
-  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/ngx/enabled=false --/rtx/post/aa/op=0 --/rtx-transient/dlssg/enabled=false
+  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/app/extensions/registryEnabled=false
 
   # maniskill:
   #   python: /path/to/envs/maniskill/bin/python
@@ -90,7 +90,7 @@ simulators:
   #   env:
   #     OMNI_KIT_ACCEPT_EULA: Y
   #     VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
-  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/ngx/enabled=false --/rtx/post/aa/op=0 --/rtx-transient/dlssg/enabled=false
+  #     RPENT_ISAAC_KIT_ARGS: --/rtx/verifyDriverVersion/enabled=false --/app/extensions/registryEnabled=false
 
   # metaworld:
   #   python: /path/to/envs/metaworld/bin/python

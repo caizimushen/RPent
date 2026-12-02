@@ -21,8 +21,8 @@ import io
 from dataclasses import dataclass
 from typing import Any
 
-import imageio.v2 as imageio
 import numpy as np
+from PIL import Image
 
 from rpent.utils.rpc import RpcClient
 
@@ -91,7 +91,9 @@ class Sam3Client:
 
         if isinstance(image, np.ndarray):
             buffer = io.BytesIO()
-            imageio.imwrite(buffer, image, format="png")
+            Image.fromarray(np.asarray(image, dtype=np.uint8)).save(
+                buffer, format="PNG", compress_level=1
+            )
             image_bytes = buffer.getvalue()
         else:
             image_bytes = bytes(image)
@@ -146,7 +148,8 @@ class Sam3Client:
 
         try:
             raw = base64.b64decode(encoded_mask, validate=True)
-            decoded = np.asarray(imageio.imread(io.BytesIO(raw)))
+            with Image.open(io.BytesIO(raw)) as pil_mask:
+                decoded = np.asarray(pil_mask)
         except Exception as exc:
             raise RuntimeError(f"could not decode SAM3 PNG mask: {exc}") from exc
         if decoded.ndim == 3:

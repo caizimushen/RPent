@@ -30,8 +30,6 @@ import signal
 import sys
 from pathlib import Path
 
-import uvicorn
-
 from robots.rl.envs.registry import all_env_names, get_env_spec
 from robots.rl.pool import (  # noqa: F401 - backwards-compatible re-exports
     _OOM_ERROR_TOKENS,
@@ -105,6 +103,10 @@ def main() -> None:
     p_serve.add_argument("--open-vram-wait-timeout-s", type=float, default=15.0)
     p_serve.add_argument("--open-oom-retries", type=int, default=3)
     p_serve.add_argument("--open-oom-backoff-s", type=float, default=3.0)
+    p_serve.add_argument(
+        "--render-quality", choices=("high", "fast"), default=None
+    )
+    p_serve.add_argument("--slots-per-worker", type=int, default=1)
     p_serve.add_argument("--log-dir", type=Path, default=None)
 
     p_router = sub.add_parser(
@@ -126,12 +128,18 @@ def main() -> None:
     p_worker.add_argument("--sam3-timeout-s", type=float, default=120.0)
     p_worker.add_argument("--assets-path", default=None)
     p_worker.add_argument("--libero-type", default=None)
+    p_worker.add_argument(
+        "--render-quality", choices=("high", "fast"), default=None
+    )
+    p_worker.add_argument("--slots-per-worker", type=int, default=1)
 
     args = parser.parse_args()
     if args.mode == "worker":
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         _run_worker(args)
         return
+    import uvicorn
+
     if args.mode == "router":
         router = SimPoolRouter(
             environment=args.env,
@@ -171,6 +179,8 @@ def main() -> None:
         open_vram_wait_timeout_s=args.open_vram_wait_timeout_s,
         open_oom_retries=args.open_oom_retries,
         open_oom_backoff_s=args.open_oom_backoff_s,
+        render_quality=args.render_quality,
+        slots_per_worker=args.slots_per_worker,
         log_dir=args.log_dir,
     )
     app = create_app(manager)

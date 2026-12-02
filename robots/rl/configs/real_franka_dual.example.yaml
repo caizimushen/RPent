@@ -1,0 +1,86 @@
+# Real dual-arm Franka Panda + dual Robotiq 2F-85 configuration for RPent RL-v2.
+# Uses mount-midpoint General Frame (+X forward, +Y toward left arm, +Z up),
+# matching robotwin / robodojo / dual-arm maniskill identically.
+
+mode: dual  # "dual" -> real_dual_franka (3 RealSense RGB-D: overview + left_wrist + right_wrist)
+
+# Physical Dual Franka hardware connection (reuses rlinf.envs.real.franka.DualFrankaTCPEnv)
+hardware:
+  left_robot_ip: "192.168.1.11"
+  right_robot_ip: "192.168.1.12"
+  left_gripper_port: "/dev/ttyUSB0"
+  right_gripper_port: "/dev/ttyUSB1"
+  control_frequency_hz: 10.0
+
+# Rigid transform T_right_from_left mapping left_base coordinates into right_base.
+# Example below: left arm mounted 0.80 m along right_base +Y (parallel facing +X).
+# Accepts either {xyz: [x, y, z], quat_xyzw: [qx, qy, qz, qw]} or a 4x4 matrix.
+t_right_from_left:
+  xyz: [0.0, 0.80, 0.0]
+  quat_xyzw: [0.0, 0.0, 0.0, 1.0]
+
+# Table surface height measured in right_base (+Z up, metres)
+table_height_in_right_base_m: 0.0
+
+# Robotiq 2F-85 geometry & gripper mode (shared by left and right arms)
+robotiq:
+  gripper_mode: "continuous"          # "continuous" or "binary"
+  max_jaw_mm: 85.0
+  closing_axis_in_flange: [0.0, 1.0, 0.0]
+  approach_axis_in_flange: [0.0, 0.0, 1.0]
+  pad_offset_open_m: [0.0, 0.0, 0.145]
+  pad_offset_closed_m: [0.0, 0.0, 0.165]
+
+# 3x RealSense RGB-D cameras (ALL three support segment + back_project)
+cameras:
+  overview:
+    raw_key: "d455"
+    serial: "CHANGE_ME_OVERVIEW_D455_SERIAL"
+    width: 640
+    height: 480
+    fps: 30
+    # Eye-on-base calibration YAML expressed in right_base: T_right_base_from_cam
+    calibration_yaml: "/path/to/calib/overview_in_right_base.yaml"
+  left_wrist:
+    raw_key: "left_wrist"
+    serial: "CHANGE_ME_LEFT_WRIST_SERIAL"
+    width: 640
+    height: 480
+    fps: 30
+    # Eye-on-hand calibration YAML expressed in left flange: T_left_flange_from_cam
+    calibration_yaml: "/path/to/calib/left_wrist_eye_on_hand.yaml"
+  right_wrist:
+    raw_key: "right_wrist"
+    serial: "CHANGE_ME_RIGHT_WRIST_SERIAL"
+    width: 640
+    height: 480
+    fps: 30
+    # Eye-on-hand calibration YAML expressed in right flange: T_right_flange_from_cam
+    calibration_yaml: "/path/to/calib/right_wrist_eye_on_hand.yaml"
+
+# Workspace bounds in the shared mount-midpoint General Frame (metres)
+safety:
+  workspace_min_m: [0.10, -0.65, 0.015]
+  workspace_max_m: [0.85, 0.65, 0.65]
+  max_step_m: 0.025
+  max_step_rad: 0.15
+  position_tolerance_m: 0.005
+  rotation_tolerance_rad: 0.03
+  opening_tolerance: 0.04
+  max_motion_steps: 120
+  max_force_n: 35.0
+  max_torque_nm: 8.0
+  confirm_before_move: true
+
+# Model & SAM3 inference endpoints
+inference:
+  model_url: "http://127.0.0.1:8000/v1"
+  model_name: "qwen3.5-27b-rpent"
+  sam3_endpoint: "http://127.0.0.1:9000"
+  image_size: 512                     # 640x480 -> 512x384 (192 tok/img)
+  max_actions_per_call: 3
+  include_jaw_mm: true
+  max_turns: 50
+  temperature: 0.2
+  top_p: 0.95
+  max_tokens: 4096

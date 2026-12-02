@@ -35,7 +35,7 @@ import logging
 import os
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,14 +74,22 @@ def _encode_mask_png(mask: np.ndarray) -> str:
 class Sam3Facade(RpcFacade):
     """RPC server wrapping the local SAM 3.0 image segmentation model."""
 
-    def __init__(self, checkpoint: str, *, metrics_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        checkpoint: str,
+        *,
+        metrics_path: Path | None = None,
+        enable_inst_interactivity: bool = True,
+    ) -> None:
         super().__init__()
         self._metrics_path = metrics_path
+        self._enable_inst_interactivity = bool(enable_inst_interactivity)
         self._load(checkpoint)
         self._register_rpc()
 
     def _load(self, checkpoint: str) -> None:
-        """Load the official SAM 3.0 model and interactive point head."""
+        """Load the official SAM 3.0 model and optional interactive point head."""
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         try:
             import torch
             from sam3.model.sam3_image_processor import Sam3Processor
@@ -103,14 +111,19 @@ class Sam3Facade(RpcFacade):
             raise FileNotFoundError(f"SAM3 checkpoint not found: {resolved}")
         checkpoint_path = str(resolved)
 
-        logger.info("loading SAM 3.0 checkpoint: %s", checkpoint_path)
+        logger.info(
+            "loading SAM 3.0 checkpoint: %s (inst_interactivity=%s)",
+            checkpoint_path,
+            self._enable_inst_interactivity,
+        )
         try:
             model = build_sam3_image_model(
                 device="cuda",
                 checkpoint_path=checkpoint_path,
                 load_from_HF=False,
-                enable_inst_interactivity=True,
+                enable_inst_interactivity=self._enable_inst_interactivity,
             )
+            model.eval()
         except Exception as exc:
             raise RuntimeError(
                 f"failed to load SAM 3.0 checkpoint: {checkpoint_path}"
@@ -274,7 +287,12 @@ class Sam3Facade(RpcFacade):
     def _inference_context(self):
         if self._torch is None or not self._device.startswith("cuda"):
             return nullcontext()
-        return self._torch.autocast("cuda", dtype=self._torch.bfloat16)
+        stack = ExitStack()
+        stack.enter_context(self._torch.inference_mode())
+        stack.enter_context(
+            self._torch.autocast("cuda", dtype=self._torch.bfloat16)
+        )
+        return stack
 
     def _state_for_image(self, image_bytes: bytes) -> dict[str, Any]:
         digest = hashlib.sha256(image_bytes).hexdigest()
@@ -452,6 +470,11 @@ def _build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="watch parent process via stdin pipe and exit when it dies",
     )
+    parser.add_argument(
+        "--no-inst-interactivity",
+        action="store_true",
+        help="disable SAM3 point-prompt interactivity head to save GPU VRAM when only text prompts are used",
+    )
     return parser
 
 
@@ -459,6 +482,7 @@ def main() -> None:
     """Load SAM3 and serve until terminated."""
     args = _build_argparser().parse_args()
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if args.cuda_device is not None:
         target = str(args.cuda_device)
         prev = os.environ.get("CUDA_VISIBLE_DEVICES")
@@ -475,7 +499,11 @@ def main() -> None:
             "SAM3_CHECKPOINT_PATH is not set; export the path to sam3.pt "
             "before starting RPent"
         )
-    facade = Sam3Facade(checkpoint, metrics_path=args.metrics)
+    facade = Sam3Facade(
+        checkpoint,
+        metrics_path=args.metrics,
+        enable_inst_interactivity=not args.no_inst_interactivity,
+    )
     facade.serve(
         transport=args.transport,
         host=args.host,

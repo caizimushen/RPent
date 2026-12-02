@@ -239,7 +239,12 @@ class CartesianServoMixin:
             current = self._measure_native()  # type: ignore[attr-defined]
             cur_open = float(current.opening)
             error = opening - cur_open
-            still = still + 1 if abs(cur_open - previous) < config.settle_opening else 0
+            if steps > 0:
+                still = (
+                    still + 1
+                    if abs(cur_open - previous) < config.settle_opening
+                    else 0
+                )
             previous = cur_open
             settled = still >= config.settle_steps
             within = abs(error) <= config.opening_tolerance

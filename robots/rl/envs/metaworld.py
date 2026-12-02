@@ -14,7 +14,9 @@
 
 """Native MetaWorld scene, calibrated cameras, and fixed-horizon TCP control."""
 
+from functools import lru_cache
 import hashlib
+import os
 import pickle
 
 import numpy as np
@@ -80,6 +82,7 @@ TASK_DESCRIPTIONS = {
 
 CAMERAS = ("corner2", "gripperPOV")
 SIZE = 1024
+FAST_SIZE = 512
 SERVO_GAIN = 0.15
 TCP_TOLERANCE_M = 0.004
 MAX_MOTION_STEPS = 100
@@ -96,8 +99,38 @@ OPEN_GAP_M = 0.10034364850608656
 _SITE_TO_INNER_PAD_OFFSET_M = 0.01205
 
 
+def _resolve_render_quality(render_quality: str | None) -> str:
+    value = (
+        render_quality or os.environ.get("RPENT_RENDER_QUALITY") or "fast"
+    ).strip().lower()
+    if value not in ("high", "fast"):
+        raise ValueError(
+            f"Invalid MetaWorld render_quality={value!r}; expected 'high' or 'fast'"
+        )
+    return value
+
+
+@lru_cache(maxsize=64)
+def _cached_mt1(task_name: str):
+    import metaworld
+
+    return metaworld.MT1(task_name, seed=0)
+
+
 def _digest(values):
     return hashlib.sha256(np.asarray(values, dtype="<f8").tobytes()).hexdigest()
+
+
+def _reset_native_env(env, task, index: int) -> dict:
+    """Apply ``task`` + ``index`` seed to an existing MetaWorld env and return replay hashes."""
+    env.set_task(task)
+    env.seed(index)
+    env.reset(seed=index)
+    return {
+        "task_index": index,
+        "rand_vec_sha256": _digest(pickle.loads(task.data)["rand_vec"]),
+        "init_qpos_sha256": _digest(env.data.qpos),
+    }
 
 
 def initial_scene(task_name: str, index: int, benchmark=None):
@@ -105,22 +138,13 @@ def initial_scene(task_name: str, index: int, benchmark=None):
     if type(index) is not int or not 0 <= index < 50:
         raise ValueError("MetaWorld task index must be in [0, 49]")
     if benchmark is None:
-        import metaworld
-
-        benchmark = metaworld.MT1(task_name, seed=0)
+        benchmark = _cached_mt1(task_name)
     task = benchmark.train_tasks[index]
     env = benchmark.train_classes[task_name]()
     try:
-        env.set_task(task)
-        env.seed(index)
-        env.reset(seed=index)
+        identity = _reset_native_env(env, task, index)
         if env.curr_path_length != 0 or env.max_path_length != NATIVE_HORIZON:
             raise RuntimeError("Unexpected MetaWorld native step budget")
-        identity = {
-            "task_index": index,
-            "rand_vec_sha256": _digest(pickle.loads(task.data)["rand_vec"]),
-            "init_qpos_sha256": _digest(env.data.qpos),
-        }
         return env, identity
     except BaseException:
         env.close()
@@ -130,27 +154,69 @@ def initial_scene(task_name: str, index: int, benchmark=None):
 class Scene:
     """Own the native Sawyer physics and allocate its RGB-D renderer on first view."""
 
-    def __init__(self, task_name, index, max_episode_steps=10000):
+    def __init__(
+        self,
+        task_name,
+        index,
+        max_episode_steps=10000,
+        *,
+        render_quality: str | None = None,
+    ):
         import mujoco
 
         limit = int(max_episode_steps)
         if limit < 1:
             raise ValueError("max_episode_steps must be positive")
+        self.task_name = str(task_name)
+        self.render_quality = _resolve_render_quality(render_quality)
+        self.image_size = FAST_SIZE if self.render_quality == "fast" else SIZE
         self.max_episode_steps = limit
-        self.env, self.identity = initial_scene(task_name, index)
+        self.env, self.identity = initial_scene(self.task_name, index)
         self.env.max_path_length = self.max_episode_steps
         self.model, self.data = self.env.model, self.env.data
-        self.model.cam("corner2").pos[:] = [0.75, 0.075, 0.7]
-        self.model.vis.map.znear = 0.01
-        self.model.vis.global_.offwidth = self.model.vis.global_.offheight = SIZE
+        self._configure_model()
         mujoco.mj_forward(self.model, self.data)
         self.renderer = None
+        self._vopt = None
+        self._rgb_buf = None
+        self._depth_buf = None
+        self.grip_command = -1.0
+        self.success = False
+
+    def _configure_model(self) -> None:
+        self.model.cam("corner2").pos[:] = [0.75, 0.075, 0.7]
+        self.model.vis.map.znear = 0.01
+        self.model.vis.global_.offwidth = self.image_size
+        self.model.vis.global_.offheight = self.image_size
+        if self.render_quality == "fast":
+            self.model.vis.quality.offsamples = 0
+            self.model.vis.quality.shadowsize = 512
+
+    def reset_episode(self, index: int, max_episode_steps: int = 10000) -> None:
+        """Reset this same-task scene to a new task index while reusing its EGL Renderer."""
+        import mujoco
+
+        if type(index) is not int or not 0 <= index < 50:
+            raise ValueError("MetaWorld task index must be in [0, 49]")
+        limit = int(max_episode_steps)
+        if limit < 1:
+            raise ValueError("max_episode_steps must be positive")
+        self.max_episode_steps = limit
+        self.env.max_path_length = NATIVE_HORIZON
+        benchmark = _cached_mt1(self.task_name)
+        task = benchmark.train_tasks[index]
+        self.identity = _reset_native_env(self.env, task, index)
+        self.env.max_path_length = self.max_episode_steps
+        self.model, self.data = self.env.model, self.env.data
+        self._configure_model()
+        mujoco.mj_forward(self.model, self.data)
         self.grip_command = -1.0
         self.success = False
 
     def close(self):
         if self.renderer is not None:
             self.renderer.close()
+            self.renderer = None
         self.env.close()
 
     def calibration(self):
@@ -237,9 +303,11 @@ class Scene:
             check_cancelled()
         if self.success or self.env.curr_path_length >= self.max_episode_steps:
             return False
-        _, _, _, _, info = self.env.step(
-            np.r_[np.clip(delta, -1, 1), self.grip_command]
-        )
+        delta_arr = np.asarray(delta, dtype=float)
+        peak = float(np.max(np.abs(delta_arr)))
+        if peak > 1.0:
+            delta_arr = delta_arr / peak
+        _, _, _, _, info = self.env.step(np.r_[delta_arr, self.grip_command])
         self.success |= bool(info["success"])
         return True
 
@@ -301,8 +369,16 @@ class Scene:
             if opening in (0, 1):
                 self.grip_command = 1.0 - 2.0 * opening
             else:
-                self.grip_command = float(-np.clip(diff * 5.0, -1, 1))
-            if abs(diff) <= OPENING_TOLERANCE:
+                self.grip_command = (
+                    0.0
+                    if abs(diff) <= OPENING_TOLERANCE
+                    else float(-np.clip(diff * 5.0, -1, 1))
+                )
+            if abs(diff) <= OPENING_TOLERANCE and (
+                steps == 0 or still >= GRIPPER_SETTLE_STEPS or opening in (0, 1)
+            ):
+                if opening not in (0, 1):
+                    self.grip_command = 0.0
                 break
             if self.success or self.env.curr_path_length >= self.max_episode_steps:
                 reason = "terminated" if self.success else "truncated"
@@ -338,14 +414,21 @@ class Scene:
 
         if camera not in CAMERAS:
             raise ValueError("Unknown camera")
+        size = self.image_size
         if self.renderer is None:
-            self.renderer = mujoco.Renderer(self.model, height=SIZE, width=SIZE)
+            self.renderer = mujoco.Renderer(self.model, height=size, width=size)
+            self._vopt = mujoco.MjvOption()
+            self._vopt.sitegroup[:] = 0
+            self._rgb_buf = np.empty((size, size, 3), dtype=np.uint8)
+            self._depth_buf = np.empty((size, size), dtype=np.float32)
         renderer = self.renderer
-        renderer.update_scene(self.data, camera=camera)
-        rgb = renderer.render().copy()
+        renderer.update_scene(self.data, camera=camera, scene_option=self._vopt)
+        if self.render_quality == "fast":
+            renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
+        rgb = renderer.render(out=self._rgb_buf).copy()
         renderer.enable_depth_rendering()
         try:
-            depth = renderer.render().copy()
+            depth = renderer.render(out=self._depth_buf).copy()
         finally:
             renderer.disable_depth_rendering()
         # Optical convention: X right, Y down, Z into the image.
@@ -356,13 +439,14 @@ class Scene:
             rotation = rotation @ np.diag([-1.0, -1.0, 1.0])
         transform = np.eye(4)
         transform[:3, :3], transform[:3, 3] = rotation, cam.xpos
-        f = SIZE / (2 * np.tan(np.deg2rad(self.model.cam(camera).fovy.item()) / 2))
-        c = (SIZE - 1) / 2
+        f = size / (2 * np.tan(np.deg2rad(self.model.cam(camera).fovy.item()) / 2))
+        c = (size - 1) / 2
+        near = self.model.stat.extent * self.model.vis.map.znear
         far = self.model.stat.extent * self.model.vis.map.zfar
-        depth[depth >= far * (1 - 1e-5)] = np.nan
+        depth[(depth <= near * (1 + 1e-4)) | (depth >= far * (1 - 1e-5))] = np.nan
         return {
             "rgb": np.ascontiguousarray(rgb),
-            "depth_m": np.ascontiguousarray(depth),
+            "depth_m": np.ascontiguousarray(depth, dtype=np.float32),
             "intrinsic_K": [[f, 0, c], [0, f, c], [0, 0, 1]],
             "extrinsic_cam2world": transform.tolist(),
         }
@@ -371,9 +455,35 @@ class Scene:
 class LocalMetaWorldEnv:
     """One local Sawyer scene with the worker's task metadata."""
 
-    def __init__(self, task_name, index, max_episode_steps=10000, task_language=None):
+    def __init__(
+        self,
+        task_name,
+        index,
+        max_episode_steps=10000,
+        task_language=None,
+        *,
+        render_quality: str | None = None,
+    ):
+        self.task_name = str(task_name)
         self.task_language = task_language or TASK_DESCRIPTIONS[task_name]
-        self.scene = Scene(task_name, index, max_episode_steps)
+        self.scene = Scene(
+            task_name,
+            index,
+            max_episode_steps,
+            render_quality=render_quality,
+        )
+        self.identity = self.scene.identity
+        self.last_info = {**self.identity, "init_state_id": index}
+
+    def reset_episode(
+        self, index: int, max_episode_steps: int = 10000, task_language: str | None = None
+    ) -> None:
+        """Reset this same-task host to a new initial state without recreating MuJoCo."""
+        if task_language is not None:
+            self.task_language = task_language
+        else:
+            self.task_language = TASK_DESCRIPTIONS[self.task_name]
+        self.scene.reset_episode(index, max_episode_steps=max_episode_steps)
         self.identity = self.scene.identity
         self.last_info = {**self.identity, "init_state_id": index}
 
@@ -403,6 +513,7 @@ class MetaWorldRLPrimitives(RecordedPerception):
     """Position-only Sawyer control in episode coordinates."""
 
     cameras = CAMERAS
+    defer_unrecorded_capture = True
 
     def __init__(self, *, max_episode_steps: int | None = None, **kwargs):
         env = kwargs.get("env")
@@ -449,6 +560,11 @@ class MetaWorldRLPrimitives(RecordedPerception):
             1,
         )
 
+    def model_robot_state(self):
+        state = self.robot_state()
+        state.pop("finger_gap_m", None)
+        return state
+
     def robot_state(self):
         state = self.env.state()
         self._update_state(state)
@@ -470,7 +586,7 @@ class MetaWorldRLPrimitives(RecordedPerception):
         rgb, depth = frame.pop("rgb"), frame.pop("depth_m")
         return (
             rgb,
-            geometry.world_from_depth(depth, frame),
+            np.asarray(depth, dtype=np.float32),
             {
                 **frame,
                 "raw_point_map_frame": "sim_world",
@@ -479,9 +595,12 @@ class MetaWorldRLPrimitives(RecordedPerception):
             },
         )
 
-    def _action_result(self, state, partial_reason):
+    def _action_result(self, state, partial_reason, *, start_steps: int = 0):
         self._update_state(state)
-        data = {"status": state["status"], "env_steps": self.env_steps}
+        data = {
+            "status": state["status"],
+            "env_steps": max(0, self.env_steps - start_steps),
+        }
         for key in ("position_error_m", "opening_error"):
             if key in state:
                 data[key] = state[key]
@@ -495,14 +614,16 @@ class MetaWorldRLPrimitives(RecordedPerception):
         """Move the finger-pad midpoint to an absolute xyz target."""
         if self.ended:
             return ToolResult(data={"error": "episode_ended"})
+        start_steps = self.env_steps
         state = self.env.move_to(
             self.coordinates.world_position(xyz), self._check_cancelled
         )
-        return self._action_result(state, "max_steps")
+        return self._action_result(state, "max_steps", start_steps=start_steps)
 
     def set_gripper(self, opening: float) -> ToolResult:
         """Servo the gripper to a normalized opening."""
         if self.ended:
             return ToolResult(data={"error": "episode_ended"})
+        start_steps = self.env_steps
         state = self.env.set_gripper(opening, self._check_cancelled)
-        return self._action_result(state, "blocked")
+        return self._action_result(state, "blocked", start_steps=start_steps)

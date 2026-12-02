@@ -138,6 +138,9 @@ class Tool(Generic[ParamsT]):
     preserve_result: bool = False
     _unbound_method: bool = False
     action_source: Literal["tool_computed", "direct"] = "tool_computed"
+    _validator_cache: dict[str, Any] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     @property
     def input_schema(self) -> dict[str, Any]:
@@ -146,10 +149,14 @@ class Tool(Generic[ParamsT]):
 
     def validate_arguments(self, arguments: dict[str, Any]) -> BaseModel:
         """Validate the published JSON contract and the typed runtime parameters."""
-        from jsonschema import Draft202012Validator
-
         parameters = self.args_schema.model_validate(arguments, strict=True)
-        errors = list(Draft202012Validator(self._input_schema).iter_errors(arguments))
+        validator = self._validator_cache.get("v")
+        if validator is None:
+            from jsonschema import Draft202012Validator
+
+            validator = Draft202012Validator(self._input_schema)
+            self._validator_cache["v"] = validator
+        errors = list(validator.iter_errors(arguments))
         if errors:
             error = errors[0]
             location = ".".join(str(item) for item in error.absolute_path)

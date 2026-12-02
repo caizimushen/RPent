@@ -311,11 +311,16 @@ def test_robolab_captures_a_named_camera(tmp_path):
             return observation
 
     primitive = make_primitives(StereoScene(), tmp_path)
-    rgb, world, calibration = primitive.capture("wrist_cam")
+    rgb, depth_m, calibration = primitive.capture("wrist_cam")
 
     assert rgb.shape == (2, 2, 3)
     assert np.all(rgb == 125)
-    np.testing.assert_allclose(world[0, 0], [0, 0, -1])
+    assert depth_m.shape == (2, 2)
+    from robots.rl.geometry import back_project_pixels
+
+    np.testing.assert_allclose(
+        back_project_pixels(depth_m, [0], [0], calibration)[0], [0, 0, -1]
+    )
     assert calibration["env_steps"] == 0
 
 

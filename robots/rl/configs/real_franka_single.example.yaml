@@ -1,0 +1,75 @@
+# Real single-arm Franka Panda + Robotiq 2F-85 configuration for RPent RL-v2.
+# Copy to a local YAML, fill in your robot IP, RealSense serials, and calibration paths.
+
+mode: single  # "single" -> real_franka (2 RealSense RGB-D: third_person + wrist)
+
+# Physical Franka + Robotiq hardware connection (reuses rlinf.envs.real.franka.FrankaEnv)
+hardware:
+  robot_ip: "192.168.1.10"
+  gripper_port: "/dev/ttyUSB0"        # Robotiq 2F-85 RS-485 adapter
+  control_frequency_hz: 10.0
+  # Optional neutral/reset joint positions (7 rad) for episode reset
+  reset_joints: [0.0, -0.785, 0.0, -2.356, 0.0, 1.571, 0.785]
+
+# Table surface height relative to panda_link0 (+Z up, metres)
+table_height_above_base_m: 0.0
+
+# Robotiq 2F-85 TCP geometry and gripper mode
+robotiq:
+  # Supported modes:
+  # - "continuous": maps opening in [0, 1] continuously to [0, 85mm] with jaw_mm feedback
+  # - "binary":     opening < 0.5 -> full close, >= 0.5 -> full open (matches RoboLab DROID)
+  gripper_mode: "continuous"
+  max_jaw_mm: 85.0
+  # Standard Robotiq-on-Franka mount closes along flange +Y (90 deg Z to RPent tool +X).
+  closing_axis_in_flange: [0.0, 1.0, 0.0]
+  approach_axis_in_flange: [0.0, 0.0, 1.0]
+  # Four-bar linkage dynamic inner-pad midpoint in flange frame (metres).
+  pad_offset_open_m: [0.0, 0.0, 0.145]
+  pad_offset_closed_m: [0.0, 0.0, 0.165]
+
+# RealSense RGB-D cameras (both support segment + back_project)
+cameras:
+  third_person:
+    raw_key: "third_person"
+    serial: "CHANGE_ME_THIRD_PERSON_SERIAL"
+    width: 640
+    height: 480
+    fps: 30
+    # easy_handeye eye-on-base calibration YAML: T_base_from_cam
+    calibration_yaml: "/path/to/calib/third_person_eye_on_base.yaml"
+  wrist:
+    raw_key: "wrist_1"
+    serial: "CHANGE_ME_WRIST_SERIAL"
+    width: 640
+    height: 480
+    fps: 30
+    # easy_handeye eye-on-hand calibration YAML: T_flange_from_cam
+    calibration_yaml: "/path/to/calib/wrist_eye_on_hand.yaml"
+
+# Workspace & force/torque safety guardrails (General Frame, metres & Newtons/Nm)
+safety:
+  workspace_min_m: [0.20, -0.45, 0.015]
+  workspace_max_m: [0.78, 0.45, 0.65]
+  max_step_m: 0.025                   # Max Cartesian translation per control tick
+  max_step_rad: 0.15                  # Max orientation increment per control tick
+  position_tolerance_m: 0.005
+  rotation_tolerance_rad: 0.03
+  opening_tolerance: 0.04
+  max_motion_steps: 120
+  max_force_n: 35.0                   # Emergency stop threshold on external force
+  max_torque_nm: 8.0                  # Emergency stop threshold on external torque
+  confirm_before_move: true           # Override with --no-confirm for autonomous runs
+
+# Model & SAM3 inference endpoints
+inference:
+  model_url: "http://127.0.0.1:8000/v1"
+  model_name: "qwen3.5-27b-rpent"
+  sam3_endpoint: "http://127.0.0.1:9000"
+  image_size: 512                     # 640x480 -> 512x384 (192 tok/img)
+  max_actions_per_call: 3
+  include_jaw_mm: true
+  max_turns: 40
+  temperature: 0.2
+  top_p: 0.95
+  max_tokens: 4096

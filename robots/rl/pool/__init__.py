@@ -12,63 +12,61 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Modular warm GPU simulator pool server, router, VRAM monitor, and worker host."""
+"""Modular warm GPU simulator pool server, router, VRAM monitor, and worker host.
 
-from robots.rl.pool.http_app import (
-    ExecuteRequest,
-    OpenRequest,
-    _encode_image_response,
-    _wants_binary,
-    create_app,
-    create_router_app,
-)
-from robots.rl.pool.manager import SimPoolManager, _WorkerHandle
-from robots.rl.pool.router import SimPoolRouter
-from robots.rl.pool.vram import (
-    _OOM_ERROR_TOKENS,
-    SimPoolCapacityError,
-    _GpuVramMonitor,
-    _is_retryable_open_http_error,
-    _PendingVramTracker,
-    _VramReservation,
-    is_oom_or_crash_error,
-)
-from robots.rl.pool.worker import (
-    _async_recv,
-    _async_send,
-    _configure_worker_gpu,
-    _preload_simulator,
-    _recv_exact,
-    _recv_msg,
-    _run_worker,
-    _send_msg,
-    _WorkerSessionHost,
-)
+Uses PEP 562 lazy exports so ``python -m robots.rl.pool.worker`` never imports
+FastAPI, Starlette, httpx, or uvicorn inside simulator worker subprocesses.
+"""
 
-__all__ = [
-    "ExecuteRequest",
-    "OpenRequest",
-    "SimPoolCapacityError",
-    "SimPoolManager",
-    "SimPoolRouter",
-    "_GpuVramMonitor",
-    "_OOM_ERROR_TOKENS",
-    "_PendingVramTracker",
-    "_VramReservation",
-    "_WorkerHandle",
-    "_WorkerSessionHost",
-    "_async_recv",
-    "_async_send",
-    "_configure_worker_gpu",
-    "_encode_image_response",
-    "_is_retryable_open_http_error",
-    "_preload_simulator",
-    "_recv_exact",
-    "_recv_msg",
-    "_run_worker",
-    "_send_msg",
-    "_wants_binary",
-    "create_app",
-    "create_router_app",
-    "is_oom_or_crash_error",
-]
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    # http_app
+    "ExecuteRequest": ("robots.rl.pool.http_app", "ExecuteRequest"),
+    "OpenRequest": ("robots.rl.pool.http_app", "OpenRequest"),
+    "_encode_image_response": ("robots.rl.pool.http_app", "_encode_image_response"),
+    "_wants_binary": ("robots.rl.pool.http_app", "_wants_binary"),
+    "create_app": ("robots.rl.pool.http_app", "create_app"),
+    "create_router_app": ("robots.rl.pool.http_app", "create_router_app"),
+    # manager
+    "SimPoolManager": ("robots.rl.pool.manager", "SimPoolManager"),
+    "_WorkerHandle": ("robots.rl.pool.manager", "_WorkerHandle"),
+    # router
+    "SimPoolRouter": ("robots.rl.pool.router", "SimPoolRouter"),
+    # vram
+    "_OOM_ERROR_TOKENS": ("robots.rl.pool.vram", "_OOM_ERROR_TOKENS"),
+    "SimPoolCapacityError": ("robots.rl.pool.vram", "SimPoolCapacityError"),
+    "_GpuVramMonitor": ("robots.rl.pool.vram", "_GpuVramMonitor"),
+    "_is_retryable_open_http_error": (
+        "robots.rl.pool.vram",
+        "_is_retryable_open_http_error",
+    ),
+    "_PendingVramTracker": ("robots.rl.pool.vram", "_PendingVramTracker"),
+    "_VramReservation": ("robots.rl.pool.vram", "_VramReservation"),
+    "is_oom_or_crash_error": ("robots.rl.pool.vram", "is_oom_or_crash_error"),
+    # worker
+    "_async_recv": ("robots.rl.pool.worker", "_async_recv"),
+    "_async_send": ("robots.rl.pool.worker", "_async_send"),
+    "_configure_worker_gpu": ("robots.rl.pool.worker", "_configure_worker_gpu"),
+    "_preload_simulator": ("robots.rl.pool.worker", "_preload_simulator"),
+    "_recv_exact": ("robots.rl.pool.worker", "_recv_exact"),
+    "_recv_msg": ("robots.rl.pool.worker", "_recv_msg"),
+    "_run_worker": ("robots.rl.pool.worker", "_run_worker"),
+    "_send_msg": ("robots.rl.pool.worker", "_send_msg"),
+    "_WorkerSessionHost": ("robots.rl.pool.worker", "_WorkerSessionHost"),
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = target
+    val = getattr(importlib.import_module(mod_name), attr_name)
+    globals()[name] = val
+    return val

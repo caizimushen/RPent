@@ -264,10 +264,6 @@ def get_toolkit(
         memory_access="inbox_write" if mode == "exploration" else "read_only",
         inbox_cell_tag=config.recipe_tag if mode == "exploration" else None,
     )
-    if config.prompt_vars.get("mode") == "eval-fair":
-        from robots.robodojo.flash.replay import load_plan
-
-        load_plan(memory.root, config.prompt_vars["task"])
     return RoboDojoToolkit(
         primitives_kwargs=runtime_kwargs,
         dashboard_events=dashboard_events,

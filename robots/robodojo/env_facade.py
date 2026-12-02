@@ -43,6 +43,7 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
                 "env.coordinate_calibration": self.coordinate_calibration,
                 "env.plan_arm_path": self.plan_arm_path,
                 "env.step_joint_update": self.step_joint_update,
+                "env.step_joint_trajectory": self.step_joint_trajectory,
                 "env.is_success": self.is_success,
                 "env.get_score": self.get_score,
                 "env.close": self.request_close,
@@ -136,9 +137,27 @@ class RoboDojoEnvFacade(MainThreadServeMixin, BaseEnvFacade):
         *,
         expected_step: int | None = None,
         capture: bool = False,
+        render: bool = True,
     ) -> dict:
         return self.env.step_joint_update(
-            arm, arm_qpos, gripper, expected_step=expected_step, capture=capture
+            arm,
+            arm_qpos,
+            gripper,
+            expected_step=expected_step,
+            capture=capture,
+            render=render,
+        )
+
+    def step_joint_trajectory(
+        self,
+        arm: str,
+        updates: list[dict[str, Any]],
+        *,
+        expected_step: int | None = None,
+        render: bool = False,
+    ) -> dict:
+        return self.env.step_joint_trajectory(
+            arm, updates, expected_step=expected_step, render=render
         )
 
     def is_success(self) -> bool:
